@@ -6,8 +6,8 @@ UNITDIR := $(HOME)/.config/systemd/user
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -fPIC -std=c++20
-QT_CFLAGS := $(shell pkg-config --cflags Qt6Widgets)
-QT_LIBS := $(shell pkg-config --libs Qt6Widgets)
+QT_CFLAGS := $(shell pkg-config --cflags Qt6Widgets Qt6Network)
+QT_LIBS := $(shell pkg-config --libs Qt6Widgets Qt6Network)
 
 all: build/daylapse-gui
 

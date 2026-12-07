@@ -6,6 +6,7 @@
 #   daylapse capture [--interval SECS] [--fps N] [--grabber T]   start grabbing (Ctrl-C stops)
 #   daylapse build [YYYY-MM-DD] [--fps N]                        build <day>.mp4
 #   daylapse status                                              frames today, newest age, disk use
+#   daylapse doctor                                              check this session before capturing
 #   daylapse size                                                per-day disk use
 #   daylapse config                                              effective settings + file path
 #   daylapse config set <key> <value>                            interval, fps, grabber, dir, out
@@ -294,6 +295,40 @@ cmd_size() {
   du -sh "$ROOT"/* 2>/dev/null | sort -k2
 }
 
+cmd_doctor() {
+  # One command that answers "will capture work in this session?" without
+  # starting the loop. Use it after switching desktop.
+  need_session_env >/dev/null 2>&1 || true
+  log "desktop   : ${XDG_CURRENT_DESKTOP:-unknown} (${XDG_SESSION_TYPE:-unknown session})"
+  log "wayland   : ${WAYLAND_DISPLAY:-none}   x11: ${DISPLAY:-none}"
+  local pid
+  if pid=$(donor_pid); then
+    log "session   : $(ps -o comm= -p "$pid") pid $pid"
+  else
+    log "session   : no desktop process found"
+  fi
+  pick_grabbers
+  log "candidates: ${GRABBERS[*]}"
+  local t probe ok=""
+  probe="$(mktemp -u "${TMPDIR:-/tmp}/daylapse-doctor-XXXXXX.jpg")"
+  for t in "${GRABBERS[@]}"; do
+    if grab "$t" "$probe" && frame_ok "$probe"; then
+      log "  $t: usable frame"
+      [[ -z "$ok" ]] && ok="$t"
+    else
+      log "  $t: no usable frame"
+    fi
+    rm -f "$probe"
+  done
+  if [[ -n "$ok" ]]; then
+    log "result    : capture would use $ok"
+  else
+    log "result    : capture would fail here"
+    return 1
+  fi
+  cmd_status
+}
+
 cmd_config() {
   local action="${1:-show}"
   case "$action" in
@@ -336,7 +371,8 @@ case "${1:-help}" in
   build)   shift; cmd_build "$@" ;;
   status)  cmd_status ;;
   size)    cmd_size ;;
+  doctor)  cmd_doctor ;;
   config)  shift; cmd_config "$@" ;;
-  help|-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (try: daylapse help)" ;;
 esac

@@ -15,8 +15,10 @@
 #include <QFileInfo>
 #include <QDateTime>
 #include <QRegularExpression>
-#include <QLockFile>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include <QStandardPaths>
+#include <unistd.h>
 
 namespace {
 
@@ -41,6 +43,17 @@ QString homePath()
 QString framesDir() { return homePath() + "/Videos/daylapse/frames"; }
 QString videosDir() { return homePath() + "/Videos/daylapse"; }
 QString configFile() { return homePath() + "/.config/daylapse/config"; }
+
+// Absolute socket path: Qt resolves a bare name against TMPDIR, so a launcher
+// run, a terminal run with TMPDIR set and a systemd-started run would otherwise
+// look for the socket in three different directories.
+QString ipcSocketPath()
+{
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (dir.isEmpty())
+        dir = "/tmp";
+    return dir + "/daylapse-gui.sock";
+}
 
 int configInt(const QString &key, int fallback)
 {
@@ -278,6 +291,29 @@ public:
         actQuit_ = menu->addAction(QIcon::fromTheme("application-exit"), "Quit");
         tray_->setContextMenu(menu);
         tray_->show();
+
+        // Requests from later launches arrive here.
+        server_ = new QLocalServer(this);
+        QLocalServer::removeServer(ipcSocketPath());
+        server_->listen(ipcSocketPath());
+        connect(server_, &QLocalServer::newConnection, this, [this] {
+            while (QLocalSocket *s = server_->nextPendingConnection()) {
+                // Read straight away: the bytes are often already in the buffer
+                // before readyRead can be connected, and a missed command looks
+                // like the launcher doing nothing.
+                auto apply = [this](const QByteArray &bytes) {
+                    const QString cmd = QString::fromUtf8(bytes).trimmed();
+                    if (cmd == "show") showWindow();
+                    else if (cmd == "hide") hide();
+                    else if (cmd == "toggle") toggleWindow();
+                    else if (cmd == "quit") qApp->quit();
+                };
+                connect(s, &QLocalSocket::readyRead, s, [apply, s] { apply(s->readAll()); });
+                if (s->waitForReadyRead(200))
+                    apply(s->readAll());
+                connect(s, &QLocalSocket::disconnected, s, &QLocalSocket::deleteLater);
+            }
+        });
 
         // ---- wiring ------------------------------------------------------------
         connect(startBtn_, &QPushButton::clicked, this, [this] { resumeOrStart(); });
@@ -538,6 +574,7 @@ private:
     QListWidget *videosList_ = nullptr;
     QComboBox *dayCombo_ = nullptr;
     QSystemTrayIcon *tray_ = nullptr;
+    QLocalServer *server_ = nullptr;
     QAction *actStart_ = nullptr;
     QAction *actPause_ = nullptr;
     QAction *actStop_ = nullptr;
@@ -558,14 +595,28 @@ int main(int argc, char **argv)
     QApplication::setDesktopFileName("daylapse-gui");
     QApplication::setQuitOnLastWindowClosed(false);   // the tray keeps it alive
 
-    // One tray icon only: a second launch bows out instead of stacking duplicates.
-    QLockFile lock(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)
-                   + "/daylapse-gui.lock");
-    lock.setStaleLockTime(0);
+    // One tray icon only. A second launch hands its wish to the running instance
+    // over a local socket: clicking the launcher must show the window, not exit
+    // silently because a tray copy already exists.
     const bool headless = argc > 1 && QString::fromUtf8(argv[1]).startsWith("--action=");
-    if (!headless && !lock.tryLock(200)) {
-        fprintf(stderr, "daylapse is already running (tray icon)\n");
-        return 0;
+    const bool dbg = qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG");
+    auto trace = [dbg](const char *m) { if (dbg) fprintf(stderr, "daylapse-gui: %s\n", m); };
+    if (!headless) {
+        trace("connecting to running instance");
+        QLocalSocket probe;
+        probe.connectToServer(ipcSocketPath());
+        trace("connect attempted");
+        if (probe.waitForConnected(300)) {
+            const bool askHide = argc > 1 && QString::fromUtf8(argv[1]) == "--hidden";
+            trace(askHide ? "sending hide" : "sending show");
+            probe.write(askHide ? "hide" : "show");
+            probe.flush();
+            probe.waitForBytesWritten(300);
+            probe.abort();
+            trace("handed over, exiting");
+            return 0;
+        }
+        trace("no running instance");
     }
 
     // Icons in the hicolor theme give the launcher entry a name it can resolve

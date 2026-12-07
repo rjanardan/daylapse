@@ -31,7 +31,7 @@ Nothing leaves the machine. There is no network code in either piece.
 | a screenshot tool | one per desktop session, see the table below | `spectacle`, `grim`, `maim` or `gnome-screenshot` |
 | `qdbus6` or `gdbus` | lock-screen detection | `qt6-tools` or `glib2` |
 | systemd user units | start at login, restart on failure | `systemd` |
-| Qt 6 Widgets, `g++`, `pkg-config` | the tray GUI only | `qt6-base`, `gcc`, `pkg-config` |
+| Qt 6 Widgets and Qt 6 Network, `g++`, `pkg-config` | the tray GUI only | `qt6-base`, `gcc`, `pkg-config` |
 
 The CLI runs on any Linux with bash and ffmpeg. The GUI needs Qt 6 and is optional.
 
@@ -79,6 +79,7 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse capture` | take a frame every interval, aligned to the wall clock; skips locked screen |
 | `daylapse build [YYYY-MM-DD]` | render one day's frames to an MP4 |
 | `daylapse status` | today's frame count, age of the newest frame, disk use, settings in effect |
+| `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
 | `daylapse config set <key> <value>` | write one setting to the config file |
@@ -144,7 +145,7 @@ daylapse-gui --action=start|pause|resume|stop
 daylapse-gui --hidden        # start minimised to the tray
 ```
 
-Only one instance runs; a second launch exits with a message. The GUI costs about 73 MB resident and 0.17 percent of one core while polling once every three seconds.
+Only one instance runs. A second launch hands its request to the running copy over a local socket, so clicking the launcher brings the window forward instead of starting a duplicate. The GUI costs about 73 MB resident and 0.17 percent of one core while polling once every three seconds.
 
 ## Platform support
 
@@ -190,6 +191,8 @@ A wrong grabber shows up as `no working screenshot tool (tried: …) — desktop
 **The service runs but captures nothing after switching desktop.** It exits after three failed captures and systemd restarts it within thirty seconds; `daylapse status` shows a fresh frame once the new session is detected.
 
 **Force a specific grabber.** `daylapse capture --grabber maim`, or `daylapse config set grabber maim` to make it permanent.
+
+**Switched desktop and want proof before waiting for a frame?** `daylapse doctor` prints the session it detected, the grabber candidates for it, which one produced a usable frame, and the verdict.
 
 ## Repository layout
 
