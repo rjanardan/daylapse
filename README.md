@@ -1,0 +1,208 @@
+# daylapse
+
+Screenshots of your desktop every N seconds, assembled into one video per day, plus a tray panel to start, pause, stop and browse what was captured.
+
+It answers a simple question at the end of a working day: what did I actually do between nine and six? A day of sixty-second frames becomes roughly a minute of video.
+
+![daylapse control panel](docs/screenshot.png)
+
+## How it works
+
+```
+  every 60 s               one directory per day          one video per day
+┌──────────────┐  grabber  ┌─────────────────────┐ ffmpeg ┌───────────────────┐
+│   desktop    │ ────────► │ frames/2026-12-07/  │ ─────► │ daylapse-2026-…   │
+└──────────────┘           │   20261207-090100.jpg│  12fps │      .mp4         │
+                           │   20261207-090200.jpg│        └───────────────────┘
+                           │   index.tsv          │
+                           └─────────────────────┘
+```
+
+`daylapse` is a shell script that takes one frame on every wall-clock multiple of the interval, skips frames while the screen is locked, and records the epoch second of each frame in `index.tsv`. `ffmpeg` turns a day of JPEG frames into an H.264 MP4. The optional GUI (`daylapse-gui`) is a small Qt 6 Widgets program with a tray icon that drives the same systemd user unit.
+
+Nothing leaves the machine. There is no network code in either piece.
+
+## Requirements
+
+| Component | Used for | Arch package |
+|---|---|---|
+| bash, coreutils, `od` | capture loop, frame checks | `bash` |
+| `ffmpeg`, `ffprobe` | video build, black-frame detection | `ffmpeg` |
+| a screenshot tool | one per desktop session, see the table below | `spectacle`, `grim`, `maim` or `gnome-screenshot` |
+| `qdbus6` or `gdbus` | lock-screen detection | `qt6-tools` or `glib2` |
+| systemd user units | start at login, restart on failure | `systemd` |
+| Qt 6 Widgets, `g++`, `pkg-config` | the tray GUI only | `qt6-base`, `gcc`, `pkg-config` |
+
+The CLI runs on any Linux with bash and ffmpeg. The GUI needs Qt 6 and is optional.
+
+## Install
+
+```bash
+git clone https://github.com/rjanardan/daylapse.git
+cd daylapse
+make                 # builds build/daylapse-gui (Qt 6 Widgets)
+make install         # ~/.local/bin, ~/.config/systemd/user, ~/.local/share/applications
+```
+
+`make install` puts:
+
+| File | Destination |
+|---|---|
+| `bin/daylapse` | `~/.local/bin/daylapse` |
+| `build/daylapse-gui` | `~/.local/bin/daylapse-gui` |
+| `systemd/daylapse.service` | `~/.config/systemd/user/daylapse.service` |
+| `desktop/daylapse.desktop` | `~/.local/share/applications/daylapse.desktop` |
+
+Then enable the capture service:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now daylapse.service
+daylapse status
+```
+
+Install elsewhere with `make install PREFIX=/usr/local` (adjust `ExecStart` in the unit to match, since systemd does not read your shell `PATH`).
+
+## Quick start
+
+```bash
+daylapse capture                 # foreground loop, Ctrl-C to stop
+daylapse status                  # frames today, newest frame age, effective interval
+daylapse build                   # today's frames → ~/Videos/daylapse/daylapse-YYYY-MM-DD.mp4
+daylapse-gui                     # tray icon plus the control window
+```
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `daylapse capture` | take a frame every interval, aligned to the wall clock; skips locked screen |
+| `daylapse build [YYYY-MM-DD]` | render one day's frames to an MP4 |
+| `daylapse status` | today's frame count, age of the newest frame, disk use, settings in effect |
+| `daylapse size` | disk use per day |
+| `daylapse config` | show effective settings and the config file path |
+| `daylapse config set <key> <value>` | write one setting to the config file |
+| `daylapse help` | short usage |
+
+Flags on `capture` and `build`: `--interval SECS`, `--fps N`, `--grabber TOOL`, `--dir PATH`, `--out PATH`. Flags apply to that run only.
+
+## Configuration
+
+Four layers, each one overriding the one before:
+
+```
+built-in defaults  →  ~/.config/daylapse/config  →  DAYLAPSE_* environment  →  command-line flags
+```
+
+The config file is `~/.config/daylapse/config` (override with `DAYLAPSE_CONFIG`). It holds `key=value` lines and `#` comments:
+
+```ini
+interval=60
+fps=12
+grabber=auto
+# dir=/home/you/Videos/daylapse/frames
+# out=/home/you/Videos/daylapse
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `interval` | `60` | seconds between frames; whole seconds, minimum 1 |
+| `fps` | `12` | playback frame rate for the day video |
+| `grabber` | `auto` | `auto`, `spectacle`, `grim`, `maim` or `gnome-screenshot` |
+| `dir` | `~/Videos/daylapse/frames` | frame root; one `YYYY-MM-DD` directory per day |
+| `out` | `~/Videos/daylapse` | where `daylapse-YYYY-MM-DD.mp4` files go |
+
+Environment variables `DAYLAPSE_INTERVAL`, `DAYLAPSE_FPS`, `DAYLAPSE_GRABBER`, `DAYLAPSE_DIR`, `DAYLAPSE_OUT` and `DAYLAPSE_CONFIG` work anywhere, which is convenient for a one-off run or a container test.
+
+`interval` and `fps` decide both the disk cost and how long the video feels. At sixty seconds between frames, a twelve-hour day is 720 frames, about 0.15 GB, and one minute of playback at twelve frames per second.
+
+| Interval | 8 hours | 10 hours | 12 hours |
+|---|---|---|---|
+| 5 s | 1.24 GB | 1.54 GB | 1.85 GB |
+| 15 s | 0.41 GB | 0.51 GB | 0.62 GB |
+| 30 s | 0.21 GB | 0.26 GB | 0.31 GB |
+| 60 s | 0.10 GB | 0.13 GB | 0.15 GB |
+
+Measured on 1080p JPEG frames averaging 225 KB.
+
+## The tray panel
+
+`daylapse-gui` shows one window and one tray icon:
+
+- **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, frames captured today, the age of the newest frame and the grabber in use.
+- **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
+- **Start / Pause / Stop** — act on `daylapse.service` through `systemctl --user`. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down.
+- **Frames pane** — today's frames with capture time and size; double-click opens one in the image viewer.
+- **Videos pane** — the rendered MP4s with day, size and render time; a day selector and **Build video** for any day that has frames.
+- **Folder buttons** — open the frame and video directories in the file manager.
+- **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Build today's video, Open frames folder, Open videos folder, Show window and Quit. Closing the window leaves it running in the tray.
+
+Scripts and shortcuts can use the same actions without the window:
+
+```bash
+daylapse-gui --action=start|pause|resume|stop
+daylapse-gui --hidden        # start minimised to the tray
+```
+
+Only one instance runs; a second launch exits with a message. The GUI costs about 73 MB resident and 0.17 percent of one core while polling once every three seconds.
+
+## Platform support
+
+The grabber is detected from the running session, then proven with a test capture before the loop starts. A tool that exits successfully while writing no file, or that produces an all-black image, is rejected and the next candidate is tried.
+
+| Session | Grabber | Notes |
+|---|---|---|
+| KDE Plasma, Wayland or X11 | `spectacle -b -n -f` | background mode: no shutter sound, dialog or editor |
+| XFCE on X11 | `maim` | reads the X root window |
+| XFCE Wayland (labwc) | `grim` | labwc speaks wlroots screen copy |
+| Hyprland, Sway, river | `grim` | wlroots screen copy protocol |
+| GNOME | `gnome-screenshot` | |
+
+Session variables (`WAYLAND_DISPLAY`, `DISPLAY`, the D-Bus address) are re-read from whichever desktop process is alive at startup, so the service survives a logout and a switch to another desktop. Three failed captures in a row make the process exit; systemd restarts it thirty seconds later with a fresh detection pass.
+
+Locked screens are skipped using `org.freedesktop.ScreenSaver.GetActive` over D-Bus, with `loginctl LockedHint`, `hyprlock` and `swaylock` as fallbacks.
+
+The Plasma path is the one exercised during development. The XFCE, Hyprland and GNOME branches follow each tool's documented behaviour and will be confirmed as reports come in; the startup probe makes a wrong guess fail loudly in the journal at startup.
+
+## Journaling with the video
+
+A day of frames answers "what was on screen at 14:20". A window log answers "how long was I in the editor". [ActivityWatch](https://activitywatch.net/) covers the second question; on Wayland it bundles a watcher that reads the active window through a KWin script on Plasma, a wlroots protocol on Hyprland and Sway, and a GNOME Shell extension on GNOME. Run both and the journal entry writes itself.
+
+## Privacy
+
+A day of frames contains typed passwords, bank pages, private messages and medical results. The frames stay in `~/Videos/daylapse` on your disk, and `daylapse build` output is as sensitive as the frames. Keep a retention window you actually honour: `daylapse size` reports per-day usage and nothing is deleted automatically.
+
+Lock-screen skipping covers the case where you walk away. A screen share during a call still needs a manual stop.
+
+## Troubleshooting
+
+**No frames appear.** Check the unit first:
+
+```bash
+systemctl --user status daylapse.service
+journalctl --user -u daylapse.service -n 30 --output=cat
+```
+
+A wrong grabber shows up as `no working screenshot tool (tried: …) — desktop: …` at startup.
+
+**Frames are black.** The probe rejects them at startup, so a black frame means the grabber worked and then lost permission, usually after a compositor restart. Restart the unit.
+
+**The service runs but captures nothing after switching desktop.** It exits after three failed captures and systemd restarts it within thirty seconds; `daylapse status` shows a fresh frame once the new session is detected.
+
+**Force a specific grabber.** `daylapse capture --grabber maim`, or `daylapse config set grabber maim` to make it permanent.
+
+## Repository layout
+
+```
+bin/daylapse            the capture loop, frame store and video build
+gui/daylapse-gui.cpp    Qt 6 Widgets tray panel (single file, no moc)
+desktop/daylapse.desktop launcher entry
+systemd/daylapse.service user unit with restart policy
+examples/daylapse.conf  annotated settings file
+docs/screenshot.png     the panel in use
+Makefile                build, install, clean
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

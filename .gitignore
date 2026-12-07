@@ -1,0 +1,4 @@
+build/
+*.o
+*.mp4
+frames/

@@ -1,0 +1,342 @@
+#!/usr/bin/env bash
+# daylapse — take a screenshot every N seconds and turn a day into one video.
+# Works across KDE Plasma, XFCE (X11 and Wayland/labwc), Hyprland, Sway and GNOME:
+# the grabber is detected at startup and proven with a real capture.
+#
+#   daylapse capture [--interval SECS] [--fps N] [--grabber T]   start grabbing (Ctrl-C stops)
+#   daylapse build [YYYY-MM-DD] [--fps N]                        build <day>.mp4
+#   daylapse status                                              frames today, newest age, disk use
+#   daylapse size                                                per-day disk use
+#   daylapse config                                              effective settings + file path
+#   daylapse config set <key> <value>                            interval, fps, grabber, dir, out
+#
+# Settings load in this order (last wins):
+#   built-in defaults  ->  ~/.config/daylapse/config  ->  DAYLAPSE_* env  ->  flags
+#
+# Config keys: interval (seconds, default 60), fps (playback, default 12),
+#              grabber (auto|spectacle|grim|maim|gnome-screenshot),
+#              dir (frames root), out (video dir)
+set -uo pipefail
+
+CONFIG="${DAYLAPSE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/daylapse/config}"
+
+INTERVAL=60
+FPS=12
+GRABBER=auto
+ROOT="$HOME/Videos/daylapse/frames"
+OUTDIR="$HOME/Videos/daylapse"
+
+FILE_INTERVAL="" FILE_FPS="" FILE_GRABBER="" FILE_DIR="" FILE_OUT=""
+GRABBERS=()
+
+log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
+die() { log "$*"; exit 1; }
+
+load_config() {
+  [[ -r "$CONFIG" ]] || return 0
+  local line key val
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"
+    [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+    [[ "$line" != *=* ]] && continue
+    key="${line%%=*}"; val="${line#*=}"
+    key="${key//[[:space:]]/}"
+    val="${val#"${val%%[![:space:]]*}"}"; val="${val%"${val##*[![:space:]]}"}"
+    case "$key" in
+      interval) FILE_INTERVAL="$val" ;;
+      fps)      FILE_FPS="$val" ;;
+      grabber)  FILE_GRABBER="$val" ;;
+      dir)      FILE_DIR="$val" ;;
+      out)      FILE_OUT="$val" ;;
+    esac
+  done < "$CONFIG"
+}
+
+resolve_settings() {
+  load_config
+  [[ -n "$FILE_INTERVAL" ]] && INTERVAL="$FILE_INTERVAL"
+  [[ -n "$FILE_FPS" ]]      && FPS="$FILE_FPS"
+  [[ -n "$FILE_GRABBER" ]]  && GRABBER="$FILE_GRABBER"
+  [[ -n "$FILE_DIR" ]]      && ROOT="$FILE_DIR"
+  [[ -n "$FILE_OUT" ]]      && OUTDIR="$FILE_OUT"
+  [[ -n "${DAYLAPSE_INTERVAL:-}" ]] && INTERVAL="$DAYLAPSE_INTERVAL"
+  [[ -n "${DAYLAPSE_FPS:-}" ]]      && FPS="$DAYLAPSE_FPS"
+  [[ -n "${DAYLAPSE_GRABBER:-}" ]]  && GRABBER="$DAYLAPSE_GRABBER"
+  [[ -n "${DAYLAPSE_DIR:-}" ]]      && ROOT="$DAYLAPSE_DIR"
+  [[ -n "${DAYLAPSE_OUT:-}" ]]      && OUTDIR="$DAYLAPSE_OUT"
+}
+
+check_settings() {
+  [[ "$INTERVAL" =~ ^[0-9]+$ ]] && (( INTERVAL >= 1 )) || die "interval must be a whole number of seconds, got '$INTERVAL'"
+  [[ "$FPS" =~ ^[0-9]+$ ]] && (( FPS >= 1 && FPS <= 120 )) || die "fps must be 1-120, got '$FPS'"
+  case "$GRABBER" in
+    auto|spectacle|grim|maim|gnome-screenshot) ;;
+    *) die "grabber must be auto, spectacle, grim, maim or gnome-screenshot (got '$GRABBER')" ;;
+  esac
+}
+
+parse_flags() {   # flags that follow the subcommand
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --interval|-i) INTERVAL="${2:-}"; shift 2 ;;
+      --interval=*)  INTERVAL="${1#*=}"; shift ;;
+      --fps|-f)      FPS="${2:-}"; shift 2 ;;
+      --fps=*)       FPS="${1#*=}"; shift ;;
+      --grabber|-g)  GRABBER="${2:-}"; shift 2 ;;
+      --grabber=*)   GRABBER="${1#*=}"; shift ;;
+      --dir)         ROOT="${2:-}"; shift 2 ;;
+      --out)         OUTDIR="${2:-}"; shift 2 ;;
+      *) die "unknown option '$1'" ;;
+    esac
+  done
+}
+
+donor_pid() {
+  # The grabbers need WAYLAND_DISPLAY / DISPLAY / DBUS_SESSION_BUS_ADDRESS. A
+  # shell opened outside the graphical login (agent, cron, bare tty) has none,
+  # and grim or spectacle then exit 0 while writing nothing. Borrow the values
+  # from whichever desktop process is running.
+  local name pid
+  for name in plasmashell kwin_wayland xfce4-session xfce4-panel labwc Hyprland sway gnome-shell; do
+    pid=$(pgrep -u "$USER" -x "$name" 2>/dev/null | head -1)
+    [[ -n "$pid" ]] && { printf '%s\n' "$pid"; return 0; }
+  done
+  pid=$(pgrep -u "$USER" -f 'Xorg|Xwayland|xfwm4' 2>/dev/null | head -1)
+  [[ -n "$pid" ]] && { printf '%s\n' "$pid"; return 0; }
+  return 1
+}
+
+need_session_env() {
+  # The grabbers need WAYLAND_DISPLAY / DISPLAY / DBUS_SESSION_BUS_ADDRESS. A
+  # shell opened outside the graphical login (agent, cron, bare tty) has none,
+  # and grim or spectacle then exit 0 while writing nothing. Always re-read the
+  # values from the desktop process that is running now — a systemd user manager
+  # keeps the environment of the session that started it, so inherited variables
+  # go stale after a logout and a switch to another desktop.
+  local pid
+  if pid=$(donor_pid); then
+    while IFS='=' read -r k v; do
+      case "$k" in
+        WAYLAND_DISPLAY|DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|XDG_SESSION_ID|XDG_SESSION_TYPE|XDG_CURRENT_DESKTOP)
+          export "$k=$v" ;;
+      esac
+    done < <(tr '\0' '\n' < "/proc/$pid/environ")
+    return 0
+  fi
+  [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]] && return 0
+  log "no graphical session found"
+  return 1
+}
+
+screen_locked() {
+  local s
+  # xfce4-screensaver, plasmashell, gnome-shell and xfce4-session all implement
+  # org.freedesktop.ScreenSaver; qdbus6 ships with Qt, gdbus with glib.
+  if command -v qdbus6 >/dev/null 2>&1; then
+    s=$(qdbus6 org.freedesktop.ScreenSaver /ScreenSaver \
+          org.freedesktop.ScreenSaver.GetActive 2>/dev/null)
+  else
+    s=$(gdbus call --session --dest org.freedesktop.ScreenSaver \
+          --object-path /ScreenSaver \
+          --method org.freedesktop.ScreenSaver.GetActive 2>/dev/null)
+    s="${s//[^a-z]/}"
+  fi
+  [[ "$s" == "true" ]] && return 0
+  if [[ -n "${XDG_SESSION_ID:-}" ]]; then
+    s=$(loginctl show-session "$XDG_SESSION_ID" -p LockedHint --value 2>/dev/null)
+    [[ "$s" == "yes" ]] && return 0
+  fi
+  pgrep -x hyprlock >/dev/null 2>&1 && return 0
+  pgrep -x swaylock >/dev/null 2>&1 && return 0
+  # No pgrep on xfce4-screensaver: that daemon runs all day, so matching it would
+  # skip every frame under XFCE. Its D-Bus answer above is the real signal.
+  return 1
+}
+
+pick_grabbers() {
+  # Order the candidates for this session; the first one that survives a real
+  # test capture wins. Never trust the desktop name alone: grim exits 0 on KWin
+  # and writes nothing, and spectacle does the same without a KWin screen-cast.
+  local list=() t
+  if [[ "$GRABBER" != auto ]]; then
+    list=("$GRABBER")
+  elif [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if pgrep -x plasmashell >/dev/null 2>&1 || pgrep -x kwin_wayland >/dev/null 2>&1; then
+      list=(spectacle grim)
+    elif pgrep -x Hyprland >/dev/null 2>&1 || pgrep -x sway >/dev/null 2>&1 \
+      || pgrep -x labwc >/dev/null 2>&1 || pgrep -x river >/dev/null 2>&1; then
+      list=(grim spectacle)
+    elif pgrep -x gnome-shell >/dev/null 2>&1; then
+      list=(gnome-screenshot grim)
+    else
+      list=(grim spectacle)
+    fi
+  elif [[ -n "${DISPLAY:-}" ]]; then
+    if pgrep -x plasmashell >/dev/null 2>&1; then
+      list=(spectacle maim)
+    else
+      list=(maim spectacle)
+    fi
+  else
+    list=(spectacle grim maim gnome-screenshot)
+  fi
+  GRABBERS=()
+  for t in "${list[@]}"; do
+    command -v "$t" >/dev/null 2>&1 && GRABBERS+=("$t")
+  done
+  [[ ${#GRABBERS[@]} -gt 0 ]] || die "no screenshot tool installed (need spectacle, grim, maim or gnome-screenshot)"
+}
+
+to_jpg() {  # $1 source image, $2 jpg target
+  ffmpeg -hide_banner -loglevel error -y -i "$1" -q:v 3 "$2" && rm -f "$1"
+}
+
+grab() {  # $1 tool, $2 jpg target; succeeds only if a non-empty file appeared
+  local tool="$1" out="$2" raw="${2%.jpg}.raw.png"
+  rm -f "$raw"
+  case "$tool" in
+    spectacle) spectacle -b -n -f -o "$raw" >/dev/null 2>&1 ;;
+    grim)      grim "$raw" >/dev/null 2>&1 ;;
+    maim)      maim "$raw" >/dev/null 2>&1 ;;
+    gnome-screenshot) gnome-screenshot -f "$raw" >/dev/null 2>&1 ;;
+  esac
+  [[ -s "$raw" ]] || { rm -f "$raw"; return 1; }
+  to_jpg "$raw" "$out" >/dev/null 2>&1
+}
+
+frame_ok() {  # reject all-black frames: a failed Wayland capture looks like this
+  local mean
+  mean=$(ffmpeg -v error -i "$1" -vf "scale=1:1" -f rawvideo -pix_fmt gray - 2>/dev/null \
+         | od -An -tu1 | tr -d ' \n')
+  [[ -n "$mean" ]] && (( mean > 4 ))
+}
+
+probe_grabber() {  # echo the first candidate that produces a usable frame
+  local t probe
+  probe="$(mktemp -u "${TMPDIR:-/tmp}/daylapse-probe-XXXXXX.jpg")"
+  for t in "${GRABBERS[@]}"; do
+    if grab "$t" "$probe" && frame_ok "$probe"; then
+      rm -f "$probe"; printf '%s\n' "$t"; return 0
+    fi
+    rm -f "$probe"
+  done
+  return 1
+}
+
+cmd_capture() {
+  check_settings
+  need_session_env || exit 1
+  pick_grabbers
+  local tool
+  tool=$(probe_grabber) || die "no working screenshot tool (tried: ${GRABBERS[*]}) — desktop: ${XDG_CURRENT_DESKTOP:-unknown}"
+  log "capturing every ${INTERVAL}s with ${tool} into ${ROOT}  (Ctrl-C stops)"
+  local day dir shot fails=0
+  while :; do
+    # sleep to the next wall-clock multiple of INTERVAL so frames never drift
+    sleep $(( INTERVAL - $(date +%s) % INTERVAL ))
+    if screen_locked; then continue; fi
+    day=$(date +%F); dir="$ROOT/$day"; mkdir -p "$dir"
+    shot="$dir/$(date +%Y%m%d-%H%M%S).jpg"
+    if grab "$tool" "$shot"; then
+      fails=0
+      printf '%s\t%s\n' "$(date +%s)" "${shot##*/}" >> "$dir/index.tsv"
+    else
+      fails=$((fails + 1))
+      log "capture failed with ${tool} (${fails} in a row)"
+      if (( fails >= 3 )); then
+        # The desktop was switched or logged out under us: the env this process
+        # inherited no longer matches the running session. Exit so systemd
+        # restarts us and the grabber is detected again from scratch.
+        log "giving up on ${tool}; restarting to re-detect the session"
+        exit 1
+      fi
+    fi
+  done
+}
+
+cmd_build() {
+  local day=""
+  if [[ $# -gt 0 && "$1" != --* ]]; then day="$1"; shift; fi
+  parse_flags "$@"
+  check_settings
+  day="${day:-$(date +%F)}"
+  local dir="$ROOT/$day" out="$OUTDIR/daylapse-$day.mp4" n
+  [[ -d "$dir" ]] || die "no frames for $day at $dir"
+  n=$(find "$dir" -maxdepth 1 -name '*.jpg' | wc -l)
+  [[ "$n" -eq 0 ]] && die "no frames for $day"
+  mkdir -p "$OUTDIR"
+  log "building $n frames at ${FPS} fps -> $out"
+  ffmpeg -hide_banner -loglevel error -y \
+    -framerate "$FPS" -pattern_type glob -i "$dir/*.jpg" \
+    -vf "scale='min(1920,iw)':-2:flags=lanczos,format=yuv420p" \
+    -c:v libx264 -preset veryfast -crf 26 -movflags +faststart \
+    "$out" || die "ffmpeg failed"
+  local dur
+  dur=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out")
+  log "wrote $out  ($(du -h "$out" | cut -f1), ${dur%.*}s playback, $n frames)"
+}
+
+cmd_status() {
+  local day dir n last
+  day=$(date +%F); dir="$ROOT/$day"
+  if [[ -d "$dir" ]]; then
+    n=$(find "$dir" -maxdepth 1 -name '*.jpg' | wc -l)
+    last=$(find "$dir" -maxdepth 1 -name '*.jpg' -printf '%T@ %f\n' | sort -n | tail -1)
+    log "$day: $n frames, newest ${last:-none}, day size $(du -sh "$dir" | cut -f1)"
+  else
+    log "$day: no frames yet"
+  fi
+  log "interval ${INTERVAL}s, playback ${FPS} fps, grabber ${GRABBER}, total $(du -sh "$ROOT" 2>/dev/null | cut -f1)"
+}
+
+cmd_size() {
+  [[ -d "$ROOT" ]] || { log "no frames yet"; return; }
+  du -sh "$ROOT"/* 2>/dev/null | sort -k2
+}
+
+cmd_config() {
+  local action="${1:-show}"
+  case "$action" in
+    show)
+      printf 'config file: %s\n' "$CONFIG"
+      printf 'interval   : %ss\n' "$INTERVAL"
+      printf 'fps        : %s\n' "$FPS"
+      printf 'grabber    : %s\n' "$GRABBER"
+      printf 'dir        : %s\n' "$ROOT"
+      printf 'out        : %s\n' "$OUTDIR"
+      ;;
+    set)
+      local key="${2:-}" val="${3:-}"
+      [[ -z "$key" || -z "$val" ]] && die "usage: daylapse config set <interval|fps|grabber|dir|out> <value>"
+      case "$key" in
+        interval) [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 )) || die "interval needs whole seconds" ;;
+        fps)      [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 && val <= 120 )) || die "fps must be 1-120" ;;
+        grabber)  case "$val" in auto|spectacle|grim|maim|gnome-screenshot) ;; *) die "unknown grabber '$val'" ;; esac ;;
+        dir|out)  [[ "$val" == /* ]] || die "$key needs an absolute path" ;;
+        *) die "unknown key '$key' (interval, fps, grabber, dir or out)" ;;
+      esac
+      mkdir -p "${CONFIG%/*}"
+      touch "$CONFIG"
+      if grep -qE "^[[:space:]]*$key[[:space:]]*=" "$CONFIG"; then
+        sed -i -E "s|^[[:space:]]*$key[[:space:]]*=.*|$key=$val|" "$CONFIG"
+      else
+        printf '%s=%s\n' "$key" "$val" >> "$CONFIG"
+      fi
+      resolve_settings; check_settings
+      printf 'set %s=%s in %s\n' "$key" "$val" "$CONFIG"
+      cmd_config show
+      ;;
+    *) die "usage: daylapse config [show | set <key> <value>]" ;;
+  esac
+}
+
+resolve_settings
+case "${1:-help}" in
+  capture) shift; parse_flags "$@"; cmd_capture ;;
+  build)   shift; cmd_build "$@" ;;
+  status)  cmd_status ;;
+  size)    cmd_size ;;
+  config)  shift; cmd_config "$@" ;;
+  help|-h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) die "unknown command '$1' (try: daylapse help)" ;;
+esac

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=daylapse
+GenericName=Screen capture timeline
+Comment=Screenshot every N seconds, one video per day
+Exec=daylapse-gui
+Icon=daylapse
+Terminal=false
+Categories=Utility;
+Keywords=screenshot;timelapse;journal;capture;
+StartupWMClass=daylapse
