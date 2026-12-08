@@ -530,9 +530,17 @@ private:
 
     void refreshVideos()
     {
+        // Rebuild on a content signature. Comparing entry counts froze the labels:
+        // today's frame directory stays at one entry while gaining a frame every
+        // minute, so the day selector kept saying "1 frame" all afternoon.
         QDir dir(videosDir());
         const auto files = dir.entryInfoList({"daylapse-*.mp4"}, QDir::Files, QDir::Time);
-        if (videosList_->count() != files.size()) {
+        QString videoSig;
+        for (const auto &fi : files)
+            videoSig += fi.fileName() + ':' + QString::number(fi.size()) + ':'
+                        + QString::number(fi.lastModified().toSecsSinceEpoch()) + ';';
+        if (videoSig != videoSig_) {
+            videoSig_ = videoSig;
             videosList_->clear();
             for (const auto &fi : files) {
                 const QString day = fi.completeBaseName().mid(QString("daylapse-").size());
@@ -549,15 +557,28 @@ private:
         // days that have frames, newest first
         QDir fdir(framesDir());
         const auto days = fdir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
-        if (dayCombo_->count() != days.size()) {
+        QVector<int> counts(days.size());
+        QString daySig;
+        for (int i = 0; i < days.size(); ++i) {
+            counts[i] = QDir(framesDir() + "/" + days.at(i))
+                            .entryList({"*.jpg"}, QDir::Files).size();
+            daySig += days.at(i) + ':' + QString::number(counts.at(i)) + ';';
+        }
+        if (daySig != daySig_) {
+            daySig_ = daySig;
             const QString keep = dayCombo_->currentData().toString();
             dayCombo_->clear();
             for (int i = days.size() - 1; i >= 0; --i) {
-                int n = QDir(framesDir() + "/" + days.at(i)).entryList({"*.jpg"}, QDir::Files).size();
-                dayCombo_->addItem(QString("%1  (%2 frames)").arg(days.at(i)).arg(n), days.at(i));
+                const int n = counts.at(i);
+                dayCombo_->addItem(QString("%1  (%2 %3)")
+                                       .arg(days.at(i))
+                                       .arg(n)
+                                       .arg(n == 1 ? "frame" : "frames"),
+                                   days.at(i));
             }
             const int idx = dayCombo_->findData(keep);
-            if (idx >= 0) dayCombo_->setCurrentIndex(idx);
+            if (idx >= 0)
+                dayCombo_->setCurrentIndex(idx);
         }
     }
 
@@ -573,6 +594,8 @@ private:
     QListWidget *framesList_ = nullptr;
     QListWidget *videosList_ = nullptr;
     QComboBox *dayCombo_ = nullptr;
+    QString videoSig_;
+    QString daySig_;
     QSystemTrayIcon *tray_ = nullptr;
     QLocalServer *server_ = nullptr;
     QAction *actStart_ = nullptr;
