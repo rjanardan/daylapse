@@ -30,6 +30,10 @@ OUTDIR="$HOME/Videos/daylapse"
 FILE_INTERVAL="" FILE_FPS="" FILE_GRABBER="" FILE_DIR="" FILE_OUT=""
 GRABBERS=()
 
+# USER is not exported by systemd units, cron or minimal container images, and
+# set -u turns that into an unbound-variable error. Fall back to id(1).
+me() { printf '%s\n' "${USER:-$(id -un)}"; }
+
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 die() { log "$*"; exit 1; }
 
@@ -99,10 +103,10 @@ donor_pid() {
   # from whichever desktop process is running.
   local name pid
   for name in plasmashell kwin_wayland xfce4-session xfce4-panel labwc Hyprland sway gnome-shell; do
-    pid=$(pgrep -u "$USER" -x "$name" 2>/dev/null | head -1)
+    pid=$(pgrep -u "$(me)" -x "$name" 2>/dev/null | head -1)
     [[ -n "$pid" ]] && { printf '%s\n' "$pid"; return 0; }
   done
-  pid=$(pgrep -u "$USER" -f 'Xorg|Xwayland|xfwm4' 2>/dev/null | head -1)
+  pid=$(pgrep -u "$(me)" -f 'Xorg|Xwayland|xfwm4' 2>/dev/null | head -1)
   [[ -n "$pid" ]] && { printf '%s\n' "$pid"; return 0; }
   return 1
 }

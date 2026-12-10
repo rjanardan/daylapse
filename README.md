@@ -188,6 +188,10 @@ Locked screens are skipped using `org.freedesktop.ScreenSaver.GetActive` over D-
 
 The Plasma path is the one exercised during development. The XFCE, Hyprland and GNOME branches follow each tool's documented behaviour and will be confirmed as reports come in; the startup probe makes a wrong guess fail loudly in the journal at startup.
 
+## Portability
+
+Capture is Linux-only: it drives a systemd user unit and a desktop grabber. The panel builds wherever Qt 6 does, and everything it shows comes from the frame directory. `docs/PORTABILITY.md` has per-distribution install steps, the measured Ubuntu 24.04 result, the Windows assessment and what a port would need.
+
 ## Journaling with the video
 
 A day of frames answers "what was on screen at 14:20". A window log answers "how long was I in the editor". [ActivityWatch](https://activitywatch.net/) covers the second question; on Wayland it bundles a watcher that reads the active window through a KWin script on Plasma, a wlroots protocol on Hyprland and Sway, and a GNOME Shell extension on GNOME. Run both and the journal entry writes itself.
