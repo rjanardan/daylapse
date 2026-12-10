@@ -132,7 +132,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 
 ```
 ┌─ Capturing ──────────────── 60 s interval · newest just now ──── Interval [60 s] ┐
-│ [Start] [Pause] [Stop]  (343 frames today)                                        │
+│ [Start] [Pause] [Stop]                                                            │
 │ Frames: ~/Videos/daylapse/frames  [Frames folder] [Videos folder] [day ▾] [Build] │
 ├───────────────────────┬──────────────────────────────────────────────────────────┤
 │ Frames today          │ Preview                                                  │
@@ -150,7 +150,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 ```
 
 - **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, the age of the newest frame and the grabber in use.
-- **Transport row** — Start, Pause, Stop, and a pill with the frames captured so far today. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down.
+- **Transport row** — Start, Pause, Stop. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down. The frame count for the day lives in the frames header and the day selector.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
 - **Folder row** — the frames path, buttons that open the frames and videos directories, a day selector and **Build video**.
 - **Frames pane** — today's frames with capture time and size. Up and down arrows walk through the day and the preview follows; the list keeps following the newest frame until you move away from it. Double-click opens the file in the image viewer.

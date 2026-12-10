@@ -409,11 +409,13 @@ protected:
             const double x = xOf(t);
             p.setPen(QPen(idle, 1));
             p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
-            const QTime hour = QDateTime::fromSecsSinceEpoch(t).time();
-            if (hour.minute() == 0 && hour.hour() % 2 == 0) {
+            // hour index from the day start, so the right edge reads 24 rather
+            // than wrapping to 00 at midnight
+            const int hourOfDay = int((t - dayStart_) / 3600);
+            if (hourOfDay % 2 == 0) {
                 p.setPen(text);
                 p.drawText(QRectF(x - 18, plot.bottom() + 2, 36, 14),
-                           Qt::AlignCenter, hour.toString("HH"));
+                           Qt::AlignCenter, QString::number(hourOfDay).rightJustified(2, '0'));
             }
         }
 
@@ -558,15 +560,9 @@ public:
         startBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), "Start", this);
         pauseBtn_ = new QPushButton(QIcon::fromTheme("media-playback-pause"), "Pause", this);
         stopBtn_ = new QPushButton(QIcon::fromTheme("media-playback-stop"), "Stop", this);
-        framesChip_ = new QLabel(this);
-        framesChip_->setStyleSheet(
-            "font-weight: 600; padding: 3px 10px; border-radius: 9px;"
-            " background: palette(highlight); color: palette(highlighted-text);");
-        framesChip_->setToolTip("Frames captured so far today");
         buttonRow->addWidget(startBtn_);
         buttonRow->addWidget(pauseBtn_);
         buttonRow->addWidget(stopBtn_);
-        buttonRow->addWidget(framesChip_);
         buttonRow->addStretch(1);
         outer->addLayout(buttonRow);
 
@@ -860,8 +856,6 @@ private:
         if (!s.serviceKnown) bits << "service unit missing";
         detailLabel_->setText(bits.join("  ·  "));
 
-        framesChip_->setText(QString("%1 frames today").arg(s.framesToday));
-
         startBtn_->setEnabled(s.state != State::Running);
         startBtn_->setText(s.state == State::Paused ? "Resume" : "Start");
         pauseBtn_->setEnabled(s.state == State::Running);
@@ -1061,7 +1055,6 @@ private:
     QLabel *detailLabel_ = nullptr;
     QLabel *framesTitle_ = nullptr;
     QLabel *framesPath_ = nullptr;
-    QLabel *framesChip_ = nullptr;
     QLabel *timelineTitle_ = nullptr;
     QSpinBox *intervalSpin_ = nullptr;
     QPushButton *startBtn_ = nullptr;
