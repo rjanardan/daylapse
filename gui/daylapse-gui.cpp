@@ -20,7 +20,6 @@
 #include <QLocalSocket>
 #include <QImage>
 #include <QMouseEvent>
-#include <unistd.h>
 #include <algorithm>
 #include <functional>
 
@@ -44,9 +43,23 @@ QString homePath()
     return QStandardPaths::writableLocation(QStandardPaths::HomeLocation);
 }
 
-QString framesDir() { return homePath() + "/Videos/daylapse/frames"; }
-QString videosDir() { return homePath() + "/Videos/daylapse"; }
 QString configFile() { return homePath() + "/.config/daylapse/config"; }
+
+QString configValue(const QString &key, const QString &fallback);
+
+// Directories come from the same settings file the CLI reads, so `dir` and
+// `out` move both halves together. The fallback matches the CLI default.
+QString framesDir()
+{
+    const QString configured = configValue("dir", QString());
+    return configured.isEmpty() ? homePath() + "/Videos/daylapse/frames" : configured;
+}
+
+QString videosDir()
+{
+    const QString configured = configValue("out", QString());
+    return configured.isEmpty() ? homePath() + "/Videos/daylapse" : configured;
+}
 
 QString dataDir()
 {
