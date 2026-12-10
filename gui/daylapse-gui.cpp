@@ -1,7 +1,8 @@
 // daylapse-gui — control panel for the daylapse screen capture loop.
 // Native Qt6 Widgets app, no Q_OBJECT/moc: all wiring uses lambdas.
 //
-//   build: g++ -O2 -fPIC daylapse-gui.cpp $(pkg-config --cflags --libs Qt6Widgets) -o daylapse-gui
+//   build: g++ -O2 -fPIC -std=c++20 daylapse-gui.cpp \
+//            $(pkg-config --cflags --libs Qt6Widgets Qt6Network) -o daylapse-gui
 //
 // The GUI never touches the capture loop directly. It starts, pauses, resumes and
 // stops the systemd user unit `daylapse.service`, so the CLI stays the single
@@ -17,8 +18,11 @@
 #include <QRegularExpression>
 #include <QLocalServer>
 #include <QLocalSocket>
-#include <QStandardPaths>
+#include <QImage>
+#include <QMouseEvent>
 #include <unistd.h>
+#include <algorithm>
+#include <functional>
 
 namespace {
 
@@ -43,6 +47,27 @@ QString homePath()
 QString framesDir() { return homePath() + "/Videos/daylapse/frames"; }
 QString videosDir() { return homePath() + "/Videos/daylapse"; }
 QString configFile() { return homePath() + "/.config/daylapse/config"; }
+
+QString dataDir()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/daylapse";
+}
+
+// Pause and resume events are written here so the timeline can tell a deliberate
+// pause apart from an idle gap. Only this panel writes them; a pause issued with
+// systemctl from a shell shows up as a plain gap.
+QString eventsLog() { return dataDir() + "/events.log"; }
+
+void logEvent(const QString &what)
+{
+    QDir().mkpath(dataDir());
+    QFile f(eventsLog());
+    if (f.open(QIODevice::Append | QIODevice::Text))
+        f.write(QString("%1 %2\n")
+                    .arg(QDateTime::currentSecsSinceEpoch())
+                    .arg(what)
+                    .toUtf8());
+}
 
 // Absolute socket path: Qt resolves a bare name against TMPDIR, so a launcher
 // run, a terminal run with TMPDIR set and a systemd-started run would otherwise
@@ -163,6 +188,320 @@ QIcon stateIcon(State state, int size = 64)
     return QIcon(pm);
 }
 
+// ---------------------------------------------------------------- day model --
+
+struct DayData {
+    QVector<qint64> stamps;                        // epoch seconds of each frame
+    QVector<QString> names;                        // file names, same order
+    QVector<QPair<qint64, qint64>> paused;         // merged pause spans
+    QString day;                                   // yyyy-MM-dd
+};
+
+DayData loadDay(const QString &dayPath)
+{
+    DayData d;
+    d.day = QFileInfo(dayPath).fileName();
+    QFile idx(dayPath + "/index.tsv");
+    if (idx.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        while (!idx.atEnd()) {
+            const QString line = QString::fromUtf8(idx.readLine()).trimmed();
+            if (line.isEmpty()) continue;
+            const QStringList parts = line.split('\t');
+            if (parts.size() < 2) continue;
+            bool ok = false;
+            const qint64 t = parts.at(0).toLongLong(&ok);
+            if (ok) { d.stamps.append(t); d.names.append(parts.at(1)); }
+        }
+    }
+    // index.tsv is not written by older versions / hand-built days: fall back to
+    // file names, which carry the capture time.
+    if (d.stamps.isEmpty()) {
+        const QDate date = QDate::fromString(d.day, "yyyy-MM-dd");
+        QDir dir(dayPath);
+        const auto files = dir.entryInfoList({"*.jpg"}, QDir::Files, QDir::Name);
+        for (const auto &fi : files) {
+            const QString t = fi.completeBaseName().section('-', 1, 1);
+            const QTime tm = QTime::fromString(t, "HHmmss");
+            if (date.isValid() && tm.isValid()) {
+                d.stamps.append(QDateTime(date, tm).toSecsSinceEpoch());
+                d.names.append(fi.fileName());
+            }
+        }
+    }
+
+    if (d.stamps.isEmpty())
+        return d;
+
+    const qint64 dayStart = QDateTime(QDate::fromString(d.day, "yyyy-MM-dd"), QTime(0, 0))
+                                .toSecsSinceEpoch();
+    const qint64 dayEnd = dayStart + 86400;
+
+    QVector<QPair<qint64, qint64>> raw;
+    QFile ev(eventsLog());
+    if (ev.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        qint64 pausedAt = -1;
+        while (!ev.atEnd()) {
+            const QString line = QString::fromUtf8(ev.readLine()).trimmed();
+            const QStringList p = line.split(' ');
+            if (p.size() < 2) continue;
+            const qint64 t = p.at(0).toLongLong();
+            if (p.at(1) == "pause") {
+                pausedAt = t;
+            } else if (p.at(1) == "resume" && pausedAt > 0 && t > pausedAt) {
+                raw.append({pausedAt, t});
+                pausedAt = -1;
+            }
+        }
+        if (pausedAt > 0)
+            raw.append({pausedAt, qMin<qint64>(dayEnd, QDateTime::currentSecsSinceEpoch())});
+    }
+    for (auto span : raw) {
+        const qint64 a = qMax(span.first, dayStart);
+        const qint64 b = qMin(span.second, dayEnd);
+        if (b > a)
+            d.paused.append({a, b});
+    }
+    std::sort(d.paused.begin(), d.paused.end());
+    return d;
+}
+
+// ----------------------------------------------------------------- preview ---
+
+class FramePreview : public QWidget
+{
+public:
+    explicit FramePreview(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMinimumSize(320, 220);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+        setToolTip("Arrow keys move through frames, double-click opens the file");
+        setCursor(Qt::ArrowCursor);
+    }
+
+    void setFrame(const QString &path, const QString &caption)
+    {
+        if (path == path_) {
+            caption_ = caption;
+            update();
+            return;
+        }
+        path_ = path;
+        image_ = QImage(path);
+        caption_ = caption;
+        update();
+    }
+
+    void clear(const QString &placeholder = "Select a frame")
+    {
+        path_.clear();
+        image_ = QImage();
+        caption_ = placeholder;
+        update();
+    }
+
+    std::function<void()> onOpen;
+    bool hasFrame() const { return !image_.isNull(); }
+    QString path() const { return path_; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.fillRect(rect(), palette().color(QPalette::Base));
+
+        const int captionH = 22;
+        QRect area = rect().adjusted(0, 0, 0, -captionH);
+
+        if (image_.isNull()) {
+            p.setPen(palette().color(QPalette::Mid));
+            p.drawText(rect(), Qt::AlignCenter, caption_);
+            return;
+        }
+        const QSize scaled = image_.size().scaled(area.size(), Qt::KeepAspectRatio);
+        const QImage shown = image_.scaled(scaled, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        const QPoint at(area.x() + (area.width() - shown.width()) / 2,
+                        area.y() + (area.height() - shown.height()) / 2);
+        p.drawImage(at, shown);
+
+        p.setPen(palette().color(QPalette::WindowText));
+        p.drawText(QRect(0, height() - captionH, width(), captionH),
+                   Qt::AlignCenter, caption_);
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *) override
+    {
+        if (onOpen && !path_.isEmpty())
+            onOpen();
+    }
+
+    void resizeEvent(QResizeEvent *e) override
+    {
+        QWidget::resizeEvent(e);
+        update();
+    }
+
+private:
+    QImage image_;
+    QString path_;
+    QString caption_ = "Select a frame";
+};
+
+// ---------------------------------------------------------------- timeline ---
+
+class DayTimeline : public QWidget
+{
+public:
+    explicit DayTimeline(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMinimumHeight(108);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setCursor(Qt::PointingHandCursor);
+        setToolTip("Click anywhere to jump to the nearest frame");
+    }
+
+    std::function<void(qint64)> onSeek;
+
+    void setData(const QVector<qint64> &stamps,
+                 const QVector<QPair<qint64, qint64>> &paused,
+                 qint64 dayStart, qint64 dayEnd)
+    {
+        stamps_ = stamps;
+        paused_ = paused;
+        dayStart_ = dayStart;
+        dayEnd_ = dayEnd;
+        update();
+    }
+
+    void setSelected(qint64 t) { selected_ = t; update(); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+
+        const QRectF plot = QRectF(rect()).adjusted(10, 26, -10, -20);
+        const QColor text = palette().color(QPalette::WindowText);
+        const QColor accent(64, 132, 214);
+        const QColor idle = QColor(text.red(), text.green(), text.blue(), 70);
+        const QColor amber(246, 172, 40);
+
+        p.setPen(QPen(idle, 1));
+        p.setBrush(QColor(palette().color(QPalette::Base)));
+        p.drawRoundedRect(plot, 4, 4);
+
+        if (stamps_.isEmpty() || dayEnd_ <= dayStart_) {
+            p.setPen(palette().color(QPalette::Mid));
+            p.drawText(rect(), Qt::AlignCenter, "no frames yet today");
+            return;
+        }
+
+        const qint64 span = dayEnd_ - dayStart_;
+        auto xOf = [&](qint64 t) {
+            return plot.left() + plot.width() * double(t - dayStart_) / double(span);
+        };
+
+        // hour grid, labelled every two hours
+        QFont small = font();
+        small.setPointSizeF(qMax(7.0, font().pointSizeF() - 1.5));
+        p.setFont(small);
+        for (qint64 t = dayStart_; t <= dayEnd_; t += 3600) {
+            const double x = xOf(t);
+            p.setPen(QPen(idle, 1));
+            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+            const QTime hour = QDateTime::fromSecsSinceEpoch(t).time();
+            if (hour.minute() == 0 && hour.hour() % 2 == 0) {
+                p.setPen(text);
+                p.drawText(QRectF(x - 18, plot.bottom() + 2, 36, 14),
+                           Qt::AlignCenter, hour.toString("HH"));
+            }
+        }
+
+        // working spans: consecutive frames not further apart than twice the
+        // typical spacing belong to the same stretch of activity
+        qint64 typical = 60;
+        if (stamps_.size() > 2) {
+            QVector<qint64> gaps;
+            for (int i = 1; i < stamps_.size(); ++i)
+                gaps.append(stamps_.at(i) - stamps_.at(i - 1));
+            std::sort(gaps.begin(), gaps.end());
+            typical = gaps.at(gaps.size() / 2);
+        }
+        const qint64 joinGap = qMax<qint64>(90, typical * 2);
+        const double barTop = plot.top() + 8;
+        const double barH = plot.height() * 0.55;
+
+        p.setPen(Qt::NoPen);
+        p.setBrush(accent);
+        qint64 spanStart = stamps_.first();
+        for (int i = 1; i < stamps_.size(); ++i) {
+            if (stamps_.at(i) - stamps_.at(i - 1) > joinGap) {
+                const double x0 = xOf(spanStart);
+                const double x1 = xOf(stamps_.at(i - 1));
+                p.drawRoundedRect(QRectF(x0, barTop, qMax(2.0, x1 - x0), barH), 2, 2);
+                spanStart = stamps_.at(i);
+            }
+        }
+        {
+            const double x0 = xOf(spanStart);
+            const double x1 = xOf(stamps_.last());
+            p.drawRoundedRect(QRectF(x0, barTop, qMax(2.0, x1 - x0), barH), 2, 2);
+        }
+
+        // paused stretches, drawn as a strip along the bottom of the plot
+        p.setBrush(amber);
+        for (const auto &span : paused_) {
+            const double x0 = xOf(span.first);
+            const double x1 = xOf(span.second);
+            p.drawRoundedRect(QRectF(x0, plot.bottom() - 9, qMax(2.0, x1 - x0), 7), 2, 2);
+        }
+
+        // selected frame
+        if (selected_ >= dayStart_ && selected_ <= dayEnd_) {
+            const double x = xOf(selected_);
+            p.setPen(QPen(QColor(232, 17, 35), 1.5));
+            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
+        }
+
+        // legend
+        const QFontMetrics fm(small);
+        int lx = 10;
+        auto legend = [&](const QColor &c, const QString &label, const QString &shape) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(c);
+            p.drawRoundedRect(QRectF(lx, 8, 10, 10), 2, 2);
+            lx += 14;
+            p.setPen(text);
+            p.drawText(QRectF(lx, 5, fm.horizontalAdvance(label) + 6, 14),
+                       Qt::AlignVCenter | Qt::AlignLeft, label);
+            lx += fm.horizontalAdvance(label) + 16;
+            Q_UNUSED(shape);
+        };
+        legend(accent, "captured", {});
+        legend(amber, "paused", {});
+        legend(idle, "idle or asleep", {});
+    }
+
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (!onSeek || stamps_.isEmpty())
+            return;
+        const QRectF plot = QRectF(rect()).adjusted(10, 26, -10, -20);
+        if (!plot.contains(e->position()))
+            return;
+        const double frac = (e->position().x() - plot.left()) / qMax(1.0, plot.width());
+        const qint64 t = dayStart_ + qint64(frac * double(dayEnd_ - dayStart_));
+        onSeek(t);
+    }
+
+private:
+    QVector<qint64> stamps_;
+    QVector<QPair<qint64, qint64>> paused_;
+    qint64 dayStart_ = 0;
+    qint64 dayEnd_ = 0;
+    qint64 selected_ = 0;
+};
+
 } // namespace
 
 class MainWindow : public QMainWindow
@@ -172,12 +511,12 @@ public:
     {
         setWindowTitle("daylapse");
         setWindowIcon(stateIcon(State::Stopped));
-        resize(880, 560);
+        resize(1120, 760);
 
         auto *central = new QWidget(this);
         auto *outer = new QVBoxLayout(central);
         outer->setContentsMargins(16, 16, 16, 12);
-        outer->setSpacing(12);
+        outer->setSpacing(10);
 
         // ---- status + controls -------------------------------------------------
         auto *statusRow = new QHBoxLayout;
@@ -214,29 +553,43 @@ public:
         statusRow->addLayout(intervalBox);
         outer->addLayout(statusRow);
 
+        // ---- transport ---------------------------------------------------------
         auto *buttonRow = new QHBoxLayout;
         startBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), "Start", this);
         pauseBtn_ = new QPushButton(QIcon::fromTheme("media-playback-pause"), "Pause", this);
         stopBtn_ = new QPushButton(QIcon::fromTheme("media-playback-stop"), "Stop", this);
+        framesChip_ = new QLabel(this);
+        framesChip_->setStyleSheet(
+            "font-weight: 600; padding: 3px 10px; border-radius: 9px;"
+            " background: palette(highlight); color: palette(highlighted-text);");
+        framesChip_->setToolTip("Frames captured so far today");
         buttonRow->addWidget(startBtn_);
         buttonRow->addWidget(pauseBtn_);
         buttonRow->addWidget(stopBtn_);
+        buttonRow->addWidget(framesChip_);
         buttonRow->addStretch(1);
         outer->addLayout(buttonRow);
 
-        // ---- folders -----------------------------------------------------------
+        // ---- folders and build -------------------------------------------------
         auto *folderRow = new QHBoxLayout;
         framesPath_ = new QLabel(framesDir(), this);
         framesPath_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        framesPath_->setToolTip(framesDir());
         auto *openFrames = new QPushButton(QIcon::fromTheme("folder-open"), "Frames folder", this);
         auto *openVideos = new QPushButton(QIcon::fromTheme("folder-videos"), "Videos folder", this);
+        dayCombo_ = new QComboBox(this);
+        dayCombo_->setToolTip("Day to render");
+        dayCombo_->setMinimumContentsLength(22);
+        buildBtn_ = new QPushButton(QIcon::fromTheme("media-record"), "Build video", this);
         folderRow->addWidget(new QLabel("Frames:", this));
         folderRow->addWidget(framesPath_, 1);
         folderRow->addWidget(openFrames);
         folderRow->addWidget(openVideos);
+        folderRow->addWidget(dayCombo_, 0);
+        folderRow->addWidget(buildBtn_, 0);
         outer->addLayout(folderRow);
 
-        // ---- lists -------------------------------------------------------------
+        // ---- frames + preview --------------------------------------------------
         auto *split = new QSplitter(Qt::Horizontal, this);
 
         auto *framesBox = new QWidget(this);
@@ -246,31 +599,41 @@ public:
         framesTitle_->setStyleSheet("font-weight: 600;");
         framesList_ = new QListWidget(this);
         framesList_->setAlternatingRowColors(true);
-        framesList_->setToolTip("Double-click a frame to open it");
+        framesList_->setUniformItemSizes(true);
+        framesList_->setToolTip("Up and down arrows walk through the day; "
+                                "double-click opens the file");
         framesLay->addWidget(framesTitle_);
         framesLay->addWidget(framesList_, 1);
         split->addWidget(framesBox);
 
-        auto *videosBox = new QWidget(this);
-        auto *videosLay = new QVBoxLayout(videosBox);
-        videosLay->setContentsMargins(0, 0, 0, 0);
-        auto *videosTitle = new QLabel("Videos", this);
-        videosTitle->setStyleSheet("font-weight: 600;");
-        videosList_ = new QListWidget(this);
-        videosList_->setAlternatingRowColors(true);
-        videosList_->setToolTip("Double-click a video to play it");
-        auto *buildRow = new QHBoxLayout;
-        dayCombo_ = new QComboBox(this);
-        dayCombo_->setToolTip("Day to render");
-        buildBtn_ = new QPushButton(QIcon::fromTheme("media-record"), "Build video", this);
-        buildRow->addWidget(dayCombo_, 1);
-        buildRow->addWidget(buildBtn_);
-        videosLay->addWidget(videosTitle);
-        videosLay->addWidget(videosList_, 1);
-        videosLay->addLayout(buildRow);
-        split->addWidget(videosBox);
-        split->setSizes({360, 480});
+        auto *previewBox = new QWidget(this);
+        auto *previewLay = new QVBoxLayout(previewBox);
+        previewLay->setContentsMargins(0, 0, 0, 0);
+        auto *previewTitle = new QLabel("Preview", this);
+        previewTitle->setStyleSheet("font-weight: 600;");
+        preview_ = new FramePreview(this);
+        previewLay->addWidget(previewTitle);
+        previewLay->addWidget(preview_, 1);
+
+        auto *videoRow = new QHBoxLayout;
+        videoRow->setContentsMargins(0, 0, 0, 0);
+        videosCombo_ = new QComboBox(this);
+        videosCombo_->setToolTip("Videos rendered so far");
+        auto *openVideo = new QPushButton(QIcon::fromTheme("video-x-generic"), "Open video", this);
+        videoRow->addWidget(new QLabel("Videos:", this));
+        videoRow->addWidget(videosCombo_, 1);
+        videoRow->addWidget(openVideo);
+        previewLay->addLayout(videoRow);
+        split->addWidget(previewBox);
+        split->setSizes({340, 760});
         outer->addWidget(split, 1);
+
+        // ---- timeline ----------------------------------------------------------
+        timelineTitle_ = new QLabel("Today", this);
+        timelineTitle_->setStyleSheet("font-weight: 600;");
+        timeline_ = new DayTimeline(this);
+        outer->addWidget(timelineTitle_);
+        outer->addWidget(timeline_);
 
         setCentralWidget(central);
         statusBar()->showMessage("ready");
@@ -330,6 +693,9 @@ public:
         connect(actVideos_, &QAction::triggered, this, [this] { openPath(videosDir()); });
         connect(openFrames, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
         connect(openVideos, &QPushButton::clicked, this, [this] { openPath(videosDir()); });
+        connect(openVideo, &QPushButton::clicked, this, [this] {
+            openPath(videosCombo_->currentData().toString());
+        });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
@@ -340,14 +706,21 @@ public:
                     if (r == QSystemTrayIcon::Trigger || r == QSystemTrayIcon::DoubleClick)
                         toggleWindow();
                 });
+
+        // selection drives the preview; the list handles Up/Down by itself
+        connect(framesList_, &QListWidget::currentItemChanged, this,
+                [this](QListWidgetItem *now, QListWidgetItem *) {
+                    if (now)
+                        followTail_ = (framesList_->row(now) == framesList_->count() - 1);
+                    showPreview(now);
+                });
         connect(framesList_, &QListWidget::itemDoubleClicked, this,
                 [this](QListWidgetItem *it) {
                     if (it) openPath(it->data(Qt::UserRole).toString());
                 });
-        connect(videosList_, &QListWidget::itemDoubleClicked, this,
-                [this](QListWidgetItem *it) {
-                    if (it) openPath(it->data(Qt::UserRole).toString());
-                });
+        preview_->onOpen = [this] { openPath(preview_->path()); };
+        timeline_->onSeek = [this](qint64 t) { seekTo(t); };
+
         connect(intervalSpin_, &QSpinBox::valueChanged, this, [this](int v) {
             run(QString("daylapse config set interval %1").arg(v));
             if (state_ == State::Running || state_ == State::Paused) {
@@ -362,6 +735,7 @@ public:
         timer_ = new QTimer(this);
         connect(timer_, &QTimer::timeout, this, [this] { refresh(); });
         timer_->start(3000);
+        framesList_->setFocus();
     }
 
     bool trayAvailable() const { return QSystemTrayIcon::isSystemTrayAvailable(); }
@@ -423,9 +797,11 @@ private:
     {
         if (state_ == State::Paused) {
             run("systemctl --user kill --signal=CONT " + kService);
+            logEvent("resume");
             statusBar()->showMessage("resumed", 3000);
         } else if (state_ != State::Running) {
             run("systemctl --user start " + kService);
+            logEvent("resume");
             statusBar()->showMessage("capture started", 3000);
         }
         refresh();
@@ -435,6 +811,7 @@ private:
     {
         if (state_ == State::Running) {
             run("systemctl --user kill --signal=STOP " + kService);
+            logEvent("pause");
             statusBar()->showMessage("paused", 3000);
         }
         refresh();
@@ -443,6 +820,7 @@ private:
     void stop()
     {
         run("systemctl --user stop " + kService);
+        logEvent("pause");
         statusBar()->showMessage("capture stopped", 3000);
         refresh();
     }
@@ -477,11 +855,12 @@ private:
 
         QStringList bits;
         bits << QString("%1 s interval").arg(intervalSpin_->value());
-        bits << QString("%1 frames today").arg(s.framesToday);
         if (!s.newestAgo.isEmpty()) bits << s.newestAgo;
         bits << "grabber " + configValue("grabber", "auto");
         if (!s.serviceKnown) bits << "service unit missing";
         detailLabel_->setText(bits.join("  ·  "));
+
+        framesChip_->setText(QString("%1 frames today").arg(s.framesToday));
 
         startBtn_->setEnabled(s.state != State::Running);
         startBtn_->setText(s.state == State::Paused ? "Resume" : "Start");
@@ -503,6 +882,7 @@ private:
 
         refreshFrames();
         refreshVideos();
+        refreshTimeline();
     }
 
     void refreshFrames()
@@ -511,8 +891,15 @@ private:
         QDir dir(framesDir() + "/" + day);
         const auto files = dir.entryInfoList({"*.jpg"}, QDir::Files, QDir::Name);
         framesTitle_->setText(QString("Frames today — %1 (%2)").arg(day).arg(files.size()));
-        if (framesList_->count() == files.size())
+
+        const QString keep = currentFramePath();
+        if (framesList_->count() == files.size() && files.size() > 0) {
+            // same number of entries: only refresh the newest row's size
             return;
+        }
+        const bool wasTail = followTail_;
+
+        QSignalBlocker block(framesList_);
         framesList_->clear();
         for (const auto &fi : files) {
             const QString n = fi.completeBaseName();      // 20261207-214600
@@ -524,8 +911,99 @@ private:
             item->setData(Qt::UserRole, fi.absoluteFilePath());
             framesList_->addItem(item);
         }
-        if (framesList_->count() > 0)
-            framesList_->scrollToBottom();
+
+        int row = -1;
+        if (!wasTail && !keep.isEmpty())
+            row = rowOfPath(keep);
+        if (row < 0)
+            row = framesList_->count() - 1;      // keep following the newest frame
+        followTail_ = (row == framesList_->count() - 1);
+        if (row >= 0) {
+            framesList_->setCurrentRow(row);
+            framesList_->scrollToItem(framesList_->item(row));
+        }
+        showPreview(framesList_->currentItem());
+    }
+
+    int rowOfPath(const QString &path) const
+    {
+        for (int i = 0; i < framesList_->count(); ++i)
+            if (framesList_->item(i)->data(Qt::UserRole).toString() == path)
+                return i;
+        return -1;
+    }
+
+    QString currentFramePath() const
+    {
+        auto *it = framesList_->currentItem();
+        return it ? it->data(Qt::UserRole).toString() : QString();
+    }
+
+    void showPreview(QListWidgetItem *item)
+    {
+        if (!item) {
+            preview_->clear();
+            return;
+        }
+        const QString path = item->data(Qt::UserRole).toString();
+        const QString stamp = item->text().section("   ", 0, 0);
+        const QString size = item->text().section("   ", 1, 1);
+        const int idx = framesList_->row(item) + 1;
+        preview_->setFrame(path, QString("%1   ·   %2 of %3   ·   %4")
+                                      .arg(stamp).arg(idx).arg(framesList_->count()).arg(size));
+        timeline_->setSelected(frameEpoch(path));
+    }
+
+    static qint64 frameEpoch(const QString &path)
+    {
+        const QString base = QFileInfo(path).completeBaseName();   // 20261208-213005
+        const QDate d = QDate::fromString(base.section('-', 0, 0), "yyyyMMdd");
+        const QTime t = QTime::fromString(base.section('-', 1, 1), "HHmmss");
+        if (d.isValid() && t.isValid())
+            return QDateTime(d, t).toSecsSinceEpoch();
+        return 0;
+    }
+
+    void seekTo(qint64 when)
+    {
+        // nearest frame to the clicked moment
+        int best = -1;
+        qint64 bestDelta = LLONG_MAX;
+        for (int i = 0; i < framesList_->count(); ++i) {
+            const qint64 t = frameEpoch(framesList_->item(i)->data(Qt::UserRole).toString());
+            const qint64 delta = qAbs(t - when);
+            if (delta < bestDelta) { bestDelta = delta; best = i; }
+        }
+        if (best >= 0) {
+            framesList_->setCurrentRow(best);
+            framesList_->scrollToItem(framesList_->item(best));
+        }
+    }
+
+    void refreshTimeline()
+    {
+        const QString day = todayString();
+        const DayData d = loadDay(framesDir() + "/" + day);
+        const qint64 dayStart = QDateTime(QDate::currentDate(), QTime(0, 0)).toSecsSinceEpoch();
+        const qint64 dayEnd = dayStart + 86400;
+
+        // signature: frame count, newest stamp, pause count
+        const QString sig = QString("%1:%2:%3:%4")
+                                .arg(d.stamps.size())
+                                .arg(d.stamps.isEmpty() ? 0 : d.stamps.last())
+                                .arg(d.paused.size())
+                                .arg(QDate::currentDate().toString("yyyy-MM-dd"));
+        if (sig != timelineSig_) {
+            timelineSig_ = sig;
+            timeline_->setData(d.stamps, d.paused, dayStart, dayEnd);
+            timelineTitle_->setText(
+                d.stamps.isEmpty()
+                    ? QString("Today — %1").arg(day)
+                    : QString("Today — %1, first frame %2")
+                          .arg(day, QDateTime::fromSecsSinceEpoch(d.stamps.first()).time().toString("HH:mm")));
+        }
+        if (auto *it = framesList_->currentItem())
+            timeline_->setSelected(frameEpoch(it->data(Qt::UserRole).toString()));
     }
 
     void refreshVideos()
@@ -541,17 +1019,18 @@ private:
                         + QString::number(fi.lastModified().toSecsSinceEpoch()) + ';';
         if (videoSig != videoSig_) {
             videoSig_ = videoSig;
-            videosList_->clear();
+            const QString keepPath = videosCombo_->currentData().toString();
+            videosCombo_->clear();
             for (const auto &fi : files) {
                 const QString day = fi.completeBaseName().mid(QString("daylapse-").size());
-                auto *item = new QListWidgetItem(
-                    QString("%1    %2 MB    %3")
-                        .arg(day,
-                             QString::number(fi.size() / 1048576.0, 'f', 1),
-                             fi.lastModified().toString("HH:mm")));
-                item->setData(Qt::UserRole, fi.absoluteFilePath());
-                videosList_->addItem(item);
+                videosCombo_->addItem(QString("%1 · %2 MB · %3")
+                                          .arg(day,
+                                               QString::number(fi.size() / 1048576.0, 'f', 1),
+                                               fi.lastModified().toString("HH:mm")),
+                                      fi.absoluteFilePath());
             }
+            int idx = videosCombo_->findData(keepPath);
+            if (idx >= 0) videosCombo_->setCurrentIndex(idx);
         }
 
         // days that have frames, newest first
@@ -570,11 +1049,7 @@ private:
             dayCombo_->clear();
             for (int i = days.size() - 1; i >= 0; --i) {
                 const int n = counts.at(i);
-                dayCombo_->addItem(QString("%1  (%2 %3)")
-                                       .arg(days.at(i))
-                                       .arg(n)
-                                       .arg(n == 1 ? "frame" : "frames"),
-                                   days.at(i));
+                dayCombo_->addItem(QString("%1 (%2)").arg(days.at(i)).arg(n), days.at(i));
             }
             const int idx = dayCombo_->findData(keep);
             if (idx >= 0)
@@ -586,16 +1061,22 @@ private:
     QLabel *detailLabel_ = nullptr;
     QLabel *framesTitle_ = nullptr;
     QLabel *framesPath_ = nullptr;
+    QLabel *framesChip_ = nullptr;
+    QLabel *timelineTitle_ = nullptr;
     QSpinBox *intervalSpin_ = nullptr;
     QPushButton *startBtn_ = nullptr;
     QPushButton *pauseBtn_ = nullptr;
     QPushButton *stopBtn_ = nullptr;
     QPushButton *buildBtn_ = nullptr;
     QListWidget *framesList_ = nullptr;
-    QListWidget *videosList_ = nullptr;
+    QComboBox *videosCombo_ = nullptr;
     QComboBox *dayCombo_ = nullptr;
+    FramePreview *preview_ = nullptr;
+    DayTimeline *timeline_ = nullptr;
     QString videoSig_;
     QString daySig_;
+    QString timelineSig_;
+    bool followTail_ = true;
     QSystemTrayIcon *tray_ = nullptr;
     QLocalServer *server_ = nullptr;
     QAction *actStart_ = nullptr;

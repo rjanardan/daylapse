@@ -130,13 +130,36 @@ Measured on 1080p JPEG frames averaging 225 KB.
 
 `daylapse-gui` shows one window and one tray icon:
 
-- **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, frames captured today, the age of the newest frame and the grabber in use.
+```
+┌─ Capturing ──────────────── 60 s interval · newest just now ──── Interval [60 s] ┐
+│ [Start] [Pause] [Stop]  (343 frames today)                                        │
+│ Frames: ~/Videos/daylapse/frames  [Frames folder] [Videos folder] [day ▾] [Build] │
+├───────────────────────┬──────────────────────────────────────────────────────────┤
+│ Frames today          │ Preview                                                  │
+│ 22:27:00   280 KB     │   ┌────────────────────────────────────────────┐         │
+│ 22:28:00   255 KB  ◄  │   │            selected frame, scaled          │         │
+│ 22:29:00   260 KB     │   └────────────────────────────────────────────┘         │
+│ 22:30:00   270 KB     │   22:29:00 · 340 of 343 · 260 KB                          │
+│ 22:31:00   286 KB     │   Videos: [2026-12-08 · 3.1 MB · 02:06 ▾] [Open video]   │
+├───────────────────────┴──────────────────────────────────────────────────────────┤
+│ Today — 2026-12-10, first frame 12:10                                            │
+│ ▣ captured  ▣ paused  ▣ idle or asleep                                           │
+│ ▁▁▁▁▂▂▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃                          │
+│ 00   02   04   06   08   10   12   14   16   18   20   22   24                   │
+└──────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, the age of the newest frame and the grabber in use.
+- **Transport row** — Start, Pause, Stop, and a pill with the frames captured so far today. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
-- **Start / Pause / Stop** — act on `daylapse.service` through `systemctl --user`. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down.
-- **Frames pane** — today's frames with capture time and size; double-click opens one in the image viewer.
-- **Videos pane** — the rendered MP4s with day, size and render time; a day selector and **Build video** for any day that has frames.
-- **Folder buttons** — open the frame and video directories in the file manager.
+- **Folder row** — the frames path, buttons that open the frames and videos directories, a day selector and **Build video**.
+- **Frames pane** — today's frames with capture time and size. Up and down arrows walk through the day and the preview follows; the list keeps following the newest frame until you move away from it. Double-click opens the file in the image viewer.
+- **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and size. Double-click opens the full image.
+- **Videos** — a compact selector under the preview lists the rendered MP4s; **Open video** plays the chosen one.
+- **Timeline** — the whole day from midnight to midnight, with the first capture marked in the title. Blue bars are stretches where frames were captured, empty space is time the laptop was idle, asleep or off, and an amber strip underneath marks a deliberate pause. Click anywhere on it to jump to the nearest frame.
 - **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Build today's video, Open frames folder, Open videos folder, Show window and Quit. Closing the window leaves it running in the tray.
+
+The panel writes pause and resume stamps to `~/.local/share/daylapse/events.log`, which is where the amber pause strips come from. A pause issued with `systemctl` from a shell leaves no stamp and shows up as an ordinary gap.
 
 Scripts and shortcuts can use the same actions without the window:
 

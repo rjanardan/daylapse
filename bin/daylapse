@@ -193,7 +193,7 @@ to_jpg() {  # $1 source image, $2 jpg target
 }
 
 grab() {  # $1 tool, $2 jpg target; succeeds only if a non-empty file appeared
-  local tool="$1" out="$2" raw="${2%.jpg}.raw.png"
+  local tool="$1" out="$2" raw="$(dirname "$2")/.$(basename "${2%.jpg}").raw.png"
   rm -f "$raw"
   case "$tool" in
     spectacle) spectacle -b -n -f -o "$raw" >/dev/null 2>&1 ;;
