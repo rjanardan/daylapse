@@ -1,26 +1,31 @@
 # daylapse
 
-Screenshots of your desktop every N seconds, assembled into one video per day, plus a tray panel to start, pause, stop and browse what was captured.
+Screenshots of your desktop every N seconds, assembled into one video per day, plus a tray panel to start, pause, stop, browse and search what was captured.
 
-It answers a simple question at the end of a working day: what did I actually do between nine and six? A day of sixty-second frames becomes roughly a minute of video.
+It answers two questions. At the end of a day: what did I actually do between nine and six? A day of sixty-second frames becomes roughly a minute of video. And across weeks: when did I watch that course, read that document, work on that project? The top strip of every frame — window title, tab title, address bar — is read with OCR into a local full-text index, so a query returns the sittings where it matched, with timestamps.
 
 ![daylapse control panel](docs/screenshot.png)
 
 ## How it works
 
 ```
-  every 60 s               one directory per day          one video per day
-┌──────────────┐  grabber  ┌─────────────────────┐ ffmpeg ┌───────────────────┐
-│   desktop    │ ────────► │ frames/2026-12-07/  │ ─────► │ daylapse-2026-…   │
-└──────────────┘           │   20261207-090100.jpg│  12fps │      .mp4         │
-                           │   20261207-090200.jpg│        └───────────────────┘
-                           │   index.tsv          │
-                           └─────────────────────┘
+ every 60 s            one directory per day          one video per day
+┌───────────┐ grabber ┌─────────────────────┐ ffmpeg ┌───────────────────┐
+│  desktop  │ ──────► │ frames/2026-12-07/  │ ─────► │ daylapse-2026-…   │
+└───────────┘         │   20261207-090100.jpg│  12fps │      .mp4         │
+                      │   index.tsv          │        └───────────────────┘
+                      └──────────┬──────────┘
+                                 │ top strip, OCR
+                                 ▼
+                      ┌─────────────────────┐   "when did I watch
+                      │ daylapse.db  (FTS5) │    platform engineering?"
+                      │ frames · text · …   │ ──► Dec 10 17:53–18:23
+                      └─────────────────────┘     30 min · 25 frames
 ```
 
-`daylapse` is a shell script that takes one frame on every wall-clock multiple of the interval, skips frames while the screen is locked, and records the epoch second of each frame in `index.tsv`. `ffmpeg` turns a day of JPEG frames into an H.264 MP4. The optional GUI (`daylapse-gui`) is a small Qt 6 Widgets program with a tray icon that drives the same systemd user unit.
+`daylapse` is a shell script that takes one frame on every wall-clock multiple of the interval, skips frames while the screen is locked, and records the epoch second of each frame in `index.tsv`. `ffmpeg` turns a day of JPEG frames into an H.264 MP4. `daylapse-index` reads the top strip of each frame with `tesseract` and writes titles, addresses and text into a SQLite database with FTS5. The optional GUI (`daylapse-gui`) is a small Qt 6 Widgets program with a tray icon that drives the same systemd user unit.
 
-Nothing leaves the machine. There is no network code in either piece.
+Nothing leaves the machine. There is no network code in any of the three pieces.
 
 ## Requirements
 
@@ -32,8 +37,10 @@ Nothing leaves the machine. There is no network code in either piece.
 | `qdbus6` or `gdbus` | lock-screen detection | `qt6-tools` or `glib2` |
 | systemd user units | start at login, restart on failure | `systemd` |
 | Qt 6 Widgets and Qt 6 Network, `g++`, `pkg-config` | the tray GUI only | `qt6-base`, `gcc`, `pkg-config` |
+| `python3`, `imagemagick` (`magick`), `tesseract` | search: OCR the top strip, build the text index | `python`, `imagemagick`, `tesseract` |
+| Qt 6 DBus | window titles, Plasma only, optional | `qt6-base` |
 
-The CLI runs on any Linux with bash and ffmpeg. The GUI needs Qt 6 and is optional.
+The CLI runs on any Linux with bash and ffmpeg. The GUI needs Qt 6 and is optional. Search needs `tesseract` and `imagemagick`; without them capture and video still work and `daylapse search` says so.
 
 ## Install
 
@@ -49,9 +56,13 @@ make install         # ~/.local/bin, ~/.config/systemd/user, ~/.local/share/appl
 | File | Destination |
 |---|---|
 | `bin/daylapse` | `~/.local/bin/daylapse` |
+| `bin/daylapse-index` | `~/.local/bin/daylapse-index` |
 | `build/daylapse-gui` | `~/.local/bin/daylapse-gui` |
+| `build/daylapse-focusd` | `~/.local/bin/daylapse-focusd` |
 | `systemd/daylapse.service` | `~/.config/systemd/user/daylapse.service` |
+| `systemd/daylapse-focusd.service` | `~/.config/systemd/user/daylapse-focusd.service` |
 | `desktop/daylapse.desktop` | `~/.local/share/applications/daylapse.desktop` |
+| `kwin/daylapse-focus/` | `~/.local/share/kwin/scripts/daylapse-focus/` |
 
 Then enable the capture service:
 
@@ -60,6 +71,15 @@ systemctl --user daemon-reload
 systemctl --user enable --now daylapse.service
 daylapse status
 ```
+
+Window titles on KDE Plasma are optional but make the index much better. Two commands enable the KWin script and its receiver:
+
+```bash
+make enable-kwin-script                       # kwinrc + reconfigure
+systemctl --user enable --now daylapse-focusd.service
+```
+
+Disable with `kwriteconfig6 --file kwinrc --group Plugins --key daylapse-focusEnabled false && qdbus6 org.kde.KWin /KWin reconfigure`. Other desktops need no equivalent: their titles come from OCR, and the indexer falls back to it automatically.
 
 Install elsewhere with `make install PREFIX=/usr/local` (adjust `ExecStart` in the unit to match, since systemd does not read your shell `PATH`).
 
@@ -79,6 +99,9 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse capture` | take a frame every interval, aligned to the wall clock; skips locked screen |
 | `daylapse build [YYYY-MM-DD]` | render one day's frames to an MP4 |
 | `daylapse status` | today's frame count, age of the newest frame, disk use, settings in effect |
+| `daylapse search "words"` | when did I…? matching sittings with timestamps, durations and frame counts |
+| `daylapse index [--day D \| --all]` | OCR new frames into the text database; `--full` also reads the whole frame |
+| `daylapse db` | what the index holds: frames, changed frames, apps |
 | `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
@@ -86,6 +109,40 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse help` | short usage |
 
 Flags on `capture` and `build`: `--interval SECS`, `--fps N`, `--grabber TOOL`, `--dir PATH`, `--out PATH`. Flags apply to that run only.
+
+## Search the archive
+
+The top strip of a frame holds what the screen was about: window title, tab title, address bar. That strip is 14 percent of the height, and reading it costs about a third of a second, which is why the index is cheap enough to keep up with capture.
+
+```bash
+daylapse search "platform engineering"
+daylapse search "thesis" --day 2026-12-10
+daylapse search "coursera" --since 1796000000 --limit 30
+daylapse search "invoice" --json | jq '.sessions[0]'
+```
+
+```
+18 sessions, 116 frames match "platform engineering"
+  Dec 10 12:48–12:55    7 min    8 frames  university.platformengineering.org/…
+  Dec 10 17:53–18:23   30 min   25 frames  university.platformengineering.org/…
+```
+
+The answer is sittings, not screenshots: matching frames are grouped into spans, a gap of more than five minutes starts a new one, and the site or application is printed beside it. A query is a list of words; `word*` is a prefix match, `-word` excludes.
+
+The panel does the same query. Type into the search bar, or run `daylapse-gui --search "platform engineering"` from a hotkey: results replace the frame list, each row shows the span, the duration and the frame count, and picking one loads that frame and moves the timeline to its day. **Back to day** or Escape returns.
+
+What the index can and cannot see:
+
+| Indexed by default | Indexed with `--full` | Not indexed |
+|---|---|---|
+| window title, tab title, browser URL | the text of the whole frame | anything you never had on screen |
+| application class on Plasma (focus log) | | text in images, video, or tiny UI fonts |
+
+Full-frame OCR costs about 1.9 s per frame and garbles small interface text, so it is opt-in per day and useful mainly for documents with large type. Titles and URLs carry most of the recall in practice.
+
+Cost measured on this repository's own archive: 363 frames indexed in 88 seconds, of which 120 reused the previous frame's text because the screen had not changed. A day of text is about 1 MB; the database held a year's worth of frames in single-digit megabytes.
+
+The indexer runs inside the capture loop for each new frame, niced, and never fails the capture: if `tesseract` is missing the frame is still recorded and the video still builds.
 
 ## Configuration
 
@@ -134,15 +191,17 @@ Measured on 1080p JPEG frames averaging 225 KB.
 ┌─ Capturing ──────────────── 60 s interval · newest just now ──── Interval [60 s] ┐
 │ [Start] [Pause] [Stop]                                                            │
 │ Frames: ~/Videos/daylapse/frames  [Frames folder] [Videos folder] [day ▾] [Build] │
+│ Search: [ platform engineering        ] [Search] [Back to day]   18 sittings      │
 ├───────────────────────┬──────────────────────────────────────────────────────────┤
-│ Frames today          │ Preview                                                  │
-│ 22:27:00   280 KB     │   ┌────────────────────────────────────────────┐         │
-│ 22:28:00   255 KB  ◄  │   │            selected frame, scaled          │         │
-│ 22:29:00   260 KB     │   └────────────────────────────────────────────┘         │
-│ 22:30:00   270 KB     │   22:29:00 · 340 of 343 · 260 KB                          │
-│ 22:31:00   286 KB     │   Videos: [2026-12-08 · 3.1 MB · 02:06 ▾] [Open video]   │
+│ Results — "platform…" │ Preview                                                  │
+│ Dec 10 17:53–18:23    │   ┌────────────────────────────────────────────┐         │
+│ · 30 min · 25 frames  │   │         the frame you picked               │         │
+│ platformengineering…  │   └────────────────────────────────────────────┘         │
+│ Dec 10 18:51–18:54  ◄ │   Dec 10, 17:53 · result 4 of 18 · 2026-12-10             │
+│ · 2 min · 4 frames    │   Videos: [2026-12-10 · 2.2 MB · 01:42 ▾] [Open video]   │
+│ platformengineering…  │                                                          │
 ├───────────────────────┴──────────────────────────────────────────────────────────┤
-│ Today — 2026-12-10, first frame 12:10                                            │
+│ 2026-12-10, first frame 12:10                                                    │
 │ ▣ captured  ▣ paused  ▣ idle or asleep                                           │
 │ ▁▁▁▁▂▂▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃                          │
 │ 00   02   04   06   08   10   12   14   16   18   20   22   24                   │
@@ -153,6 +212,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Transport row** — Start, Pause, Stop. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down. The frame count for the day lives in the frames header and the day selector.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
 - **Folder row** — the frames path, buttons that open the frames and videos directories, a day selector and **Build video**.
+- **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day** or Escape returns to the frame list. The right-hand label counts what matched.
 - **Frames pane** — today's frames with capture time and size. Up and down arrows walk through the day and the preview follows; the list keeps following the newest frame until you move away from it. Double-click opens the file in the image viewer.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and size. Double-click opens the full image.
 - **Videos** — a compact selector under the preview lists the rendered MP4s; **Open video** plays the chosen one.
@@ -200,6 +260,8 @@ A day of frames answers "what was on screen at 14:20". A window log answers "how
 
 A day of frames contains typed passwords, bank pages, private messages and medical results. The frames stay in `~/Videos/daylapse` on your disk, and `daylapse build` output is as sensitive as the frames. Keep a retention window you actually honour: `daylapse size` reports per-day usage and nothing is deleted automatically.
 
+The text index is smaller and just as revealing in a different way: `~/.local/share/daylapse/daylapse.db` holds every window title and address you visited, and `focus.log` holds the same as plain lines. Both are readable by anyone who can read your home directory. Deleting the database costs only the re-indexing time; deleting frames leaves the text behind, so clear both when you clear a period.
+
 Lock-screen skipping covers the case where you walk away. A screen share during a call still needs a manual stop.
 
 ## Troubleshooting
@@ -221,16 +283,26 @@ A wrong grabber shows up as `no working screenshot tool (tried: …) — desktop
 
 **Switched desktop and want proof before waiting for a frame?** `daylapse doctor` prints the session it detected, the grabber candidates for it, which one produced a usable frame, and the verdict.
 
+**Search returns nothing for a word you know was on screen.** The default index only reads the top strip, so it knows titles, tabs and addresses, not body text. Try the site or document name instead, or index a day deeply: `daylapse index --day 2026-12-10 --full --force`, which reads whole frames at about 1.9 s each.
+
+**Search says there is no index.** Run `daylapse index --all` once to backfill the archive; capture only indexes new frames. `daylapse-index doctor` reports whether `magick` and `tesseract` are installed.
+
+**Plasma records no window titles.** Check the receiver and the script separately: `systemctl --user status daylapse-focusd` and `qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.isScriptLoaded daylapse-focus` (should print `true`). Titles fall back to OCR when either half is missing.
+
 ## Repository layout
 
 ```
-bin/daylapse            the capture loop, frame store and video build
-gui/daylapse-gui.cpp    Qt 6 Widgets tray panel (single file, no moc)
-desktop/daylapse.desktop launcher entry
-systemd/daylapse.service user unit with restart policy
-examples/daylapse.conf  annotated settings file
-docs/screenshot.png     the panel in use
-Makefile                build, install, clean
+bin/daylapse              the capture loop, frame store and video build
+bin/daylapse-index        OCR, fingerprints, sessions and search (python3, stdlib only)
+gui/daylapse-gui.cpp      Qt 6 Widgets tray panel (single file, no moc)
+focusd/daylapse-focusd.cpp D-Bus receiver for window titles (Plasma)
+kwin/daylapse-focus/      KWin script that reports the active window
+desktop/daylapse.desktop  launcher entry
+systemd/                  user units for capture and the focus receiver
+examples/daylapse.conf    annotated settings file
+docs/screenshot.png       the panel in use
+docs/PORTABILITY.md       per-distribution install, Windows and macOS assessment
+Makefile                  build, install, clean
 ```
 
 ## License

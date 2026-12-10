@@ -1,0 +1,15 @@
+[Unit]
+Description=daylapse focus logger (active window class and title)
+Documentation=https://github.com/rjanardan/daylapse
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/daylapse-focusd
+Restart=on-failure
+RestartSec=5
+Nice=15
+
+[Install]
+WantedBy=default.target

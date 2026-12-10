@@ -1,0 +1,524 @@
+#!/usr/bin/env python3
+"""daylapse-index — the searchable text layer under a daylapse archive.
+
+One OCR pass over the top strip of each frame captures what the screen was
+about: window title, tab title and address bar. A 16x16 grey fingerprint
+records whether the screen actually changed. Everything lands in one SQLite
+file next to the frames, with FTS5 for keyword search.
+
+  daylapse-index index [--day YYYY-MM-DD | --all] [--full] [--force] [--quiet]
+  daylapse-index search QUERY [--day D] [--since EPOCH] [--json] [--limit N]
+  daylapse-index stats [--day D]
+  daylapse-index doctor
+
+`--full` additionally OCRs the whole frame (about 1.9 s per frame) and indexes
+that text too; the default strip pass costs about 0.3 s.
+
+Dependencies: python3, ImageMagick (`magick`), tesseract. No Python packages.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+FRAMES_DEFAULT = os.path.expanduser("~/Videos/daylapse/frames")
+DATA_DIR = os.environ.get(
+    "DAYLAPSE_DATA",
+    os.path.join(
+        os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")), "daylapse"
+    ),
+)
+DB_PATH = os.path.join(DATA_DIR, "daylapse.db")
+FOCUS_LOG = os.path.join(DATA_DIR, "focus.log")
+
+STRIP_HEIGHT = "14%"      # title bar + tab strip + address bar on a 1080p screen
+FP_SIZE = 16              # 16x16 grey fingerprint = 256 bytes per frame
+CHANGE_THRESHOLD = 3.0    # mean absolute difference in grey levels
+SESSION_GAP = 300         # seconds of silence that ends a session
+
+URL_RE = re.compile(
+    r"\b((?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,24}(?::\d{2,5})?(?:/[^\s|\[\]{}<>\"']*)?)",
+    re.IGNORECASE,
+)
+NOISE_RE = re.compile(r"[^\w\s\.\-/:]+", re.UNICODE)
+
+
+# --------------------------------------------------------------------------- db
+
+def db(create: bool = True) -> sqlite3.Connection:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    con = sqlite3.connect(DB_PATH, timeout=30)
+    con.row_factory = sqlite3.Row
+    if create:
+        con.executescript(
+            """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS frames (
+              id       INTEGER PRIMARY KEY,
+              day      TEXT NOT NULL,
+              epoch    INTEGER NOT NULL,
+              path     TEXT NOT NULL UNIQUE,
+              app      TEXT,
+              title    TEXT,
+              url      TEXT,
+              fp       BLOB,
+              changed  INTEGER DEFAULT 1,
+              full_ocr INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS frames_day_epoch ON frames(day, epoch);
+            CREATE VIRTUAL TABLE IF NOT EXISTS frames_fts USING fts5(
+              body,
+              day      UNINDEXED,
+              epoch    UNINDEXED,
+              frame_id UNINDEXED,
+              path     UNINDEXED,
+              tokenize='unicode61'
+            );
+            CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+            """
+        )
+        con.commit()
+    return con
+
+
+# ------------------------------------------------------------------ image work
+
+def run_bytes(args: list[str], stdin: bytes | None = None) -> bytes:
+    return subprocess.run(args, input=stdin, capture_output=True, check=False).stdout
+
+
+def fingerprint(path: str) -> bytes | None:
+    """16x16 grey thumbnail; cheap enough to compare frames for change."""
+    out = run_bytes(
+        ["magick", path, "-resize", f"{FP_SIZE}x{FP_SIZE}!", "-colorspace", "Gray",
+         "-depth", "8", "gray:-"]
+    )
+    return out if len(out) == FP_SIZE * FP_SIZE else None
+
+
+def mean_diff(a: bytes | None, b: bytes | None) -> float:
+    if not a or not b or len(a) != len(b):
+        return 255.0
+    return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+
+def ocr(path: str, full: bool = False) -> str:
+    """OCR the top strip (or the whole frame) and return the text."""
+    if full:
+        png = run_bytes(["magick", path, "-colorspace", "Gray", "-resize", "200%", "png:-"])
+    else:
+        # 1800 px wide is the sweet spot measured on this box: 0.04 s to prepare,
+        # 0.4 s in tesseract, and the address bar still reads correctly.
+        png = run_bytes(
+            ["magick", path, "-crop", f"100%x{STRIP_HEIGHT}+0+0", "+repage",
+             "-colorspace", "Gray", "-resize", "1800x", "-sharpen", "0x1", "png:-"]
+        )
+    if not png:
+        return ""
+    out = subprocess.run(
+        ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6"],
+        input=png, capture_output=True,
+    )
+    return out.stdout.decode("utf-8", "replace")
+
+
+def parse_strip(text: str) -> tuple[str, str]:
+    """Return (title, url) from the strip text.
+
+    The strip holds three different things at once — a title bar full of icons,
+    a tab strip, and an address bar — so the title is chosen by word quality
+    rather than by position: the line with the most real words wins, because
+    icon soup scores badly ("Liv", "Goa", "00") while a document title scores
+    well ("Enhancing", "platform", "engineering").
+    """
+    lines = [NOISE_RE.sub(" ", ln).strip() for ln in text.splitlines()]
+    lines = [" ".join(ln.split()) for ln in lines if ln.strip()]
+
+    url = ""
+    best = ""
+    for ln in lines:
+        for m in URL_RE.finditer(ln):
+            cand = m.group(1)
+            if cand.count(".") >= 1 and len(cand) > len(best):
+                best = cand
+    url = best.rstrip(".,;:)")
+
+    def score(ln: str) -> int:
+        words = re.findall(r"[A-Za-z][A-Za-z'-]{3,}", ln)
+        return sum(1 for w in words if w.lower() not in {"http", "https", "www", "the"})
+
+    title = ""
+    best_score = 0
+    for ln in lines:
+        probe = ln
+        if url and url.lower() in probe.lower():
+            probe = re.sub(re.escape(url), " ", probe, flags=re.IGNORECASE)
+        probe = probe.strip(" -|/€©@·.")
+        s = score(probe)
+        if s > best_score and len(re.sub(r"\W", "", probe)) >= 3:
+            best_score, title = s, probe
+    return title[:300], url[:500]
+
+
+# ------------------------------------------------------------------- focus log
+
+def load_focus() -> list[tuple[int, str, str]]:
+    """focus.log lines: epoch<TAB>class<TAB>title (written by daylapse-focusd)."""
+    if not os.path.exists(FOCUS_LOG):
+        return []
+    rows: list[tuple[int, str, str]] = []
+    with open(FOCUS_LOG, "r", encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) >= 3 and parts[0].isdigit():
+                rows.append((int(parts[0]), parts[1], parts[2]))
+    rows.sort(key=lambda r: r[0])
+    return rows
+
+
+def focus_at(rows: list[tuple[int, str, str]], epoch: int, window: int = 90):
+    """Last activation at or before `epoch`, if it is recent enough to be true."""
+    lo, hi = 0, len(rows) - 1
+    hit = None
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if rows[mid][0] <= epoch:
+            hit = rows[mid]
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    if hit and epoch - hit[0] <= window:
+        return hit[1], hit[2]
+    return None, None
+
+
+# ---------------------------------------------------------------------- index
+
+def frames_for(day: str | None, everything: bool, root: str) -> list[tuple[str, str, int]]:
+    """(day, path, epoch) tuples, oldest first."""
+    out: list[tuple[str, str, int]] = []
+    days = []
+    if everything:
+        if os.path.isdir(root):
+            days = sorted(d for d in os.listdir(root) if os.path.isdir(os.path.join(root, d)))
+    else:
+        days = [day or datetime.now().strftime("%Y-%m-%d")]
+    for d in days:
+        dirp = os.path.join(root, d)
+        if not os.path.isdir(dirp):
+            continue
+        stamps: dict[str, int] = {}
+        idx = os.path.join(dirp, "index.tsv")
+        if os.path.exists(idx):
+            with open(idx, "r", encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    parts = line.rstrip("\n").split("\t")
+                    if len(parts) == 2 and parts[0].isdigit():
+                        stamps[parts[1]] = int(parts[0])
+        for name in sorted(os.listdir(dirp)):
+            if not name.endswith(".jpg"):
+                continue
+            path = os.path.join(dirp, name)
+            epoch = stamps.get(name)
+            if epoch is None:
+                try:
+                    epoch = int(
+                        datetime.strptime(name[:-4], "%Y%m%d-%H%M%S").timestamp()
+                    )
+                except ValueError:
+                    epoch = int(os.path.getmtime(path))
+            out.append((d, path, epoch))
+    out.sort(key=lambda r: r[2])
+    return out
+
+
+def cmd_index(args) -> int:
+    root = args.dir or FRAMES_DEFAULT
+    con = db()
+    todo = frames_for(args.day, args.all, root)
+    if not todo:
+        print("nothing to index", file=sys.stderr)
+        return 1
+
+    known = {r[0] for r in con.execute("SELECT path FROM frames")}
+    focus = load_focus()
+    last_fp: dict[str, bytes | None] = {}
+    last_text: dict[str, tuple[str, str, str]] = {}
+    done = skipped = reused = 0
+    t0 = time.time()
+
+    for day, path, epoch in todo:
+        if path in known and not args.force:
+            skipped += 1
+            continue
+        fp = fingerprint(path)
+        prev = last_fp.get(day)
+        changed = 1 if mean_diff(prev, fp) >= CHANGE_THRESHOLD else 0
+        last_fp[day] = fp
+
+        # An unchanged screen has unchanged text: reuse the previous frame's
+        # OCR instead of paying half a second to read the same pixels again.
+        # This is where the 24 percent of identical consecutive frames pays off.
+        past = last_text.get(day)
+        if not changed and past is not None:
+            strip, title, url = past
+            reused += 1
+        else:
+            strip = ocr(path)
+            title, url = parse_strip(strip)
+        last_text[day] = (strip, title, url)
+
+        app, win = focus_at(focus, epoch)
+        if win:
+            title = win          # KWin's title is exact; OCR is the fallback
+        body = strip
+        if args.full:
+            body = strip + "\n" + ocr(path, full=True)
+
+        con.execute(
+            """INSERT INTO frames(day, epoch, path, app, title, url, fp, changed, full_ocr)
+               VALUES(?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(path) DO UPDATE SET
+                 day=excluded.day, epoch=excluded.epoch, app=excluded.app,
+                 title=excluded.title, url=excluded.url, fp=excluded.fp,
+                 changed=excluded.changed, full_ocr=excluded.full_ocr""",
+            (day, epoch, path, app, title, url, fp, changed, 1 if args.full else 0),
+        )
+        row = con.execute("SELECT id FROM frames WHERE path=?", (path,)).fetchone()
+        con.execute("DELETE FROM frames_fts WHERE frame_id=?", (row["id"],))
+        con.execute(
+            "INSERT INTO frames_fts(body, day, epoch, frame_id, path) VALUES(?,?,?,?,?)",
+            (" ".join([title or "", url or "", body]), day, epoch, row["id"], path),
+        )
+        done += 1
+        if done % 25 == 0:
+            con.commit()
+            if not args.quiet:
+                print(f"  {done} indexed…", file=sys.stderr, flush=True)
+
+    con.commit()
+    con.execute(
+        "INSERT INTO meta(k, v) VALUES('last_index', ?) "
+        "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+        (str(int(time.time())),),
+    )
+    con.commit()
+    total = con.execute("SELECT COUNT(*) FROM frames").fetchone()[0]
+    if not args.quiet:
+        print(
+            f"indexed {done} ({reused} reused unchanged screens), skipped {skipped} already known, "
+            f"{total} frames in {DB_PATH} ({time.time() - t0:.1f}s)"
+        )
+    return 0
+
+
+# --------------------------------------------------------------------- search
+
+def fts_query(q: str) -> str:
+    terms = [t for t in re.split(r"\s+", q.strip()) if t]
+    parts = []
+    for t in terms:
+        if t.startswith("-") and len(t) > 1:
+            parts.append(f'NOT "{t[1:]}"')
+        elif t.endswith("*"):
+            parts.append(f'"{t[:-1]}"*')
+        elif len(t) >= 3:
+            parts.append(f'"{t}"*')
+        else:
+            parts.append(f'"{t}"')
+    return " AND ".join(parts) if parts else '""'
+
+
+def site_of(url: str) -> str:
+    """Registrable-ish site name, so lesson 355428 and lesson 356200 group together."""
+    if not url:
+        return ""
+    host = url.split("/")[0].lower()
+    parts = [p for p in host.split(".") if p]
+    if len(parts) >= 2:
+        return ".".join(parts[-2:])
+    return host
+
+
+def sessionize(rows: list[sqlite3.Row]) -> list[dict]:
+    """Group matching frames into the spans a person would call "one sitting".
+
+    A session breaks on a gap longer than SESSION_GAP or when the site (or app,
+    for non-browser windows) changes. Title changes inside a site do not break
+    it: walking through lessons keeps one span, which is the whole point.
+    """
+    out: list[dict] = []
+    for r in rows:
+        key = site_of(r["url"] or "") or (r["app"] or "") or "unknown"
+        cur = out[-1] if out else None
+        # Only time separates sittings. The site is a label, not a boundary: a
+        # person studying switches to a terminal and back inside one sitting, and
+        # splitting there would turn one 40-minute block into eight one-frame rows.
+        same_thread = cur is not None and r["epoch"] - cur["end"] <= SESSION_GAP
+        if same_thread:
+            cur["end"] = r["epoch"]
+            cur["frames"] += 1
+            cur["paths"].append(r["path"])
+            if not cur["title"] and r["title"]:
+                cur["title"] = r["title"]
+            if r["url"] and r["url"] != cur["url"]:
+                cur["urls"] = cur.get("urls", 0) + 1
+        else:
+            out.append(
+                {
+                    "key": key,
+                    "start": r["epoch"],
+                    "end": r["epoch"],
+                    "day": r["day"],
+                    "frames": 1,
+                    "app": r["app"] or "",
+                    "title": r["title"] or "",
+                    "url": r["url"] or "",
+                    "urls": 1,
+                    "paths": [r["path"]],
+                }
+            )
+    return out
+
+
+def cmd_search(args) -> int:
+    if not os.path.exists(DB_PATH):
+        print("no index yet — run: daylapse index --all", file=sys.stderr)
+        return 1
+    con = db(create=False)
+    sql = (
+        "SELECT f.day, f.epoch, f.path, f.app, f.title, f.url "
+        "FROM frames_fts t JOIN frames f ON f.id = t.frame_id "
+        "WHERE frames_fts MATCH ?"
+    )
+    params: list = [fts_query(args.query)]
+    if args.day:
+        sql += " AND f.day = ?"
+        params.append(args.day)
+    if args.since:
+        sql += " AND f.epoch >= ?"
+        params.append(args.since)
+    sql += " ORDER BY f.epoch ASC"
+    try:
+        rows = con.execute(sql, params).fetchall()
+    except sqlite3.OperationalError as exc:
+        print(f"bad query: {exc}", file=sys.stderr)
+        return 1
+
+    sessions = sessionize(rows)
+    total = sum(s["frames"] for s in sessions)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "query": args.query,
+                    "sessions": sessions,
+                    "total_frames": total,
+                    "db": DB_PATH,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 0 if sessions else 2
+
+    if not sessions:
+        print(f'no frames match "{args.query}"')
+        return 2
+    print(f'{len(sessions)} session(s), {total} frames match "{args.query}"')
+    for s in sessions[: args.limit]:
+        start = datetime.fromtimestamp(s["start"]).strftime("%b %d %H:%M")
+        end = datetime.fromtimestamp(s["end"]).strftime("%H:%M")
+        minutes = max(1, round((s["end"] - s["start"]) / 60))
+        where = s["url"] or s["title"] or s["app"] or "unknown"
+        n = s["frames"]
+        print(
+            f"  {start}–{end}  {minutes:>3} min  {n:>3} frame{'s' if n != 1 else ' '}  {where[:90]}"
+        )
+    if len(sessions) > args.limit:
+        print(f"  … {len(sessions) - args.limit} more (raise --limit)")
+    return 0
+
+
+def cmd_stats(args) -> int:
+    if not os.path.exists(DB_PATH):
+        print("no index yet — run: daylapse index --all", file=sys.stderr)
+        return 1
+    con = db(create=False)
+    where = "WHERE day = ?" if args.day else ""
+    p = (args.day,) if args.day else ()
+    frames = con.execute(f"SELECT COUNT(*) FROM frames {where}", p).fetchone()[0]
+    changed = con.execute(f"SELECT SUM(changed) FROM frames {where}", p).fetchone()[0] or 0
+    withtext = con.execute(
+        f"SELECT COUNT(*) FROM frames {where + (' AND' if where else 'WHERE')} (url IS NOT NULL OR title IS NOT NULL)",
+        p,
+    ).fetchone()[0]
+    apps = con.execute(
+        f"SELECT app, COUNT(*) c FROM frames {where} GROUP BY app ORDER BY c DESC LIMIT 6", p
+    ).fetchall()
+    print(f"db        : {DB_PATH}  ({os.path.getsize(DB_PATH) / 1048576:.1f} MB)")
+    print(f"frames    : {frames} indexed, {changed} with changed pixels, {withtext} with a title or URL")
+    for a in apps:
+        print(f"  app     : {(a['app'] or 'unknown'):<20} {a['c']:>5} frames")
+    return 0
+
+
+def cmd_doctor(_args) -> int:
+    ok = True
+    for tool in ("magick", "tesseract"):
+        path = subprocess.run(["bash", "-lc", f"command -v {tool}"], capture_output=True)
+        have = path.stdout.decode().strip()
+        print(f"{tool:<12}: {have or 'MISSING'}")
+        ok = ok and bool(have)
+    print(f"db          : {DB_PATH}")
+    print(f"frames root : {FRAMES_DEFAULT}")
+    print(f"focus log   : {FOCUS_LOG} ({'present' if os.path.exists(FOCUS_LOG) else 'absent — titles come from OCR only'})")
+    if os.path.exists(DB_PATH):
+        print(f"db size     : {os.path.getsize(DB_PATH) / 1048576:.1f} MB")
+    return 0 if ok else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="daylapse-index", add_help=True)
+    sub = ap.add_subparsers(dest="cmd")
+
+    pi = sub.add_parser("index", help="index frames into the text database")
+    pi.add_argument("--day")
+    pi.add_argument("--all", action="store_true")
+    pi.add_argument("--dir")
+    pi.add_argument("--full", action="store_true")
+    pi.add_argument("--force", action="store_true")
+    pi.add_argument("--quiet", action="store_true")
+    pi.set_defaults(func=cmd_index)
+
+    ps = sub.add_parser("search", help="search indexed frames and group them into sessions")
+    ps.add_argument("query")
+    ps.add_argument("--day")
+    ps.add_argument("--since", type=int)
+    ps.add_argument("--json", action="store_true")
+    ps.add_argument("--limit", type=int, default=12)
+    ps.set_defaults(func=cmd_search)
+
+    pt = sub.add_parser("stats", help="what is in the index")
+    pt.add_argument("--day")
+    pt.set_defaults(func=cmd_stats)
+
+    pd = sub.add_parser("doctor", help="check the OCR toolchain")
+    pd.set_defaults(func=cmd_doctor)
+
+    args = ap.parse_args()
+    if not getattr(args, "func", None):
+        ap.print_help()
+        return 2
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

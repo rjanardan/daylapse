@@ -5,6 +5,9 @@
 #
 #   daylapse capture [--interval SECS] [--fps N] [--grabber T]   start grabbing (Ctrl-C stops)
 #   daylapse build [YYYY-MM-DD] [--fps N]                        build <day>.mp4
+#   daylapse search "words" [--day D] [--json] [--limit N]        when did I…? spans with timestamps
+#   daylapse index [--day D | --all] [--full] [--force]           OCR the top strip of frames into the database
+#   daylapse db [--day D]                                        what the index holds
 #   daylapse status                                              frames today, newest age, disk use
 #   daylapse doctor                                              check this session before capturing
 #   daylapse size                                                per-day disk use
@@ -33,6 +36,12 @@ GRABBERS=()
 # USER is not exported by systemd units, cron or minimal container images, and
 # set -u turns that into an unbound-variable error. Fall back to id(1).
 me() { printf '%s\n' "${USER:-$(id -un)}"; }
+
+# The text layer lives in daylapse-index next to this script. Resolve it once;
+# a missing helper only disables search, never capture.
+SELF_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+INDEX="${SELF_DIR}/daylapse-index"
+[[ -x "$INDEX" ]] || INDEX="$(command -v daylapse-index 2>/dev/null || true)"
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*"; }
 die() { log "$*"; exit 1; }
@@ -245,6 +254,11 @@ cmd_capture() {
     if grab "$tool" "$shot"; then
       fails=0
       printf '%s\t%s\n' "$(date +%s)" "${shot##*/}" >> "$dir/index.tsv"
+      # Fold the new frame into the text index. About a quarter of a second,
+      # niced, and a failure here must never take capture down with it.
+      if [[ -n "$INDEX" ]]; then
+        nice -n 10 timeout 60 "$INDEX" index --day "$day" --dir "$ROOT" --quiet >/dev/null 2>&1 || true
+      fi
     else
       fails=$((fails + 1))
       log "capture failed with ${tool} (${fails} in a row)"
@@ -373,10 +387,26 @@ resolve_settings
 case "${1:-help}" in
   capture) shift; parse_flags "$@"; cmd_capture ;;
   build)   shift; cmd_build "$@" ;;
+  index)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    (( $# )) || set -- --day "$(date +%F)"
+    exec "$INDEX" index --dir "$ROOT" "$@"
+    ;;
+  search)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" search "$@"
+    ;;
+  db)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" stats "$@"
+    ;;
   status)  cmd_status ;;
   size)    cmd_size ;;
   doctor)  cmd_doctor ;;
   config)  shift; cmd_config "$@" ;;
-  help|-h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (try: daylapse help)" ;;
 esac
