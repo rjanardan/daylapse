@@ -4,7 +4,7 @@ A handover document. It states what the program must do, how it is put together,
 why each decision was made the way it was. Someone reading only this file should be
 able to modify, extend or rebuild the code without breaking its promises.
 
-Written 2026-12-11 against **v1.16.2**. When the code and this document disagree, the
+Written 2026-12-11 against **v1.16.5**. When the code and this document disagree, the
 code is the accident and this document is the intent: reconcile them, and change
 whichever is wrong in the same commit.
 
@@ -287,7 +287,152 @@ tasks. `meta --day D --json` is the panel's data source for a day: per-frame
 
 One `main()` file, no headers, no moc: a handful of classes in an anonymous namespace,
 all painted by hand. Qt6 Widgets and Qt6 Network (for the local socket only). Roughly
-3,500 lines at v1.16.2.
+3,500 lines at v1.16.5.
+
+### 7.7 The command line, with real output
+
+These transcripts come from the demo archive in section 8.0, so they carry no personal
+text; the shapes are what you get on real data.
+
+```console
+$ daylapse status
+2026-12-11 16:44:28 2026-12-11: 135 frames, newest 16:34, day size 2.2M
+2026-12-11 16:44:28 interval 600s, playback 12 fps, grabber auto, total 2.2M
+```
+
+```console
+$ daylapse doctor
+16:44:42 desktop   : KDE (wayland)
+16:44:42 wayland   : wayland-1   x11: :1
+16:44:42 session   : plasmashell pid 1761
+16:44:42 candidates: spectacle grim
+16:44:42   spectacle: usable frame
+16:44:42   grim: no usable frame
+16:44:42 result    : capture would use spectacle
+```
+
+`doctor` proves the grabber by taking a frame, which is why its output distinguishes
+"usable frame" from "found on PATH".
+
+```console
+$ daylapse-index stats
+db        : ~/.local/share/daylapse/daylapse.db  (0.2 MB)
+frames    : 135 indexed, 1 with changed pixels, 135 with a title or URL
+  app     : terminal                45 frames
+  app     : editor                  45 frames
+  app     : browser                 45 frames
+```
+
+```console
+$ daylapse search "Terminal"
+1 session(s), 45 frames match "Terminal"
+  Dec 11 14:00–16:56  176 min   45 frames  Terminal
+```
+
+A query answers a sitting: one span, one duration, one frame count. `--json` gives the
+same grouping to a program; the panel calls the indexer rather than querying SQLite
+itself.
+
+```console
+$ daylapse-index slot ls --day 2026-12-11
+#1   ✓ 2026-12-11  09:00–10:30  Deep work block
+#2     2026-12-11  10:30–11:00  Stand-up and mail
+#3   ✕ 2026-12-11  12:30–13:30  Lunch
+#4     2026-12-11  14:00–15:30  Review the draft
+#5     2026-12-11  16:00–17:00  Reading
+```
+
+`✓` is done, `✕` is missed, blank is planned. The same rows come from `slot add`,
+`slot state N done|missed|planned`, `slot move N MINUTES` and `slot edit N "10:00-11:00 text"`.
+
+```console
+$ daylapse-index meta --day 2026-12-11
+{"day":"2026-12-11","todo_count":1}
+{"path":"…/20261211-083600.jpg","epoch":1796958360,"title":"Editor","url":"",
+ "app":"editor","changed":0,"label":"Editor — outline the section",
+ "note":null,"custom":true}
+```
+
+The second document is one entry of the `frames` array, trimmed here. `custom` marks a
+frame whose line a person rewrote; that is what the `✎ Edited` filter uses.
+
+```console
+$ daylapse export 2026-12-11
+~/.local/share/daylapse/notes/2026-12-11.md
+$ head -8 ~/.local/share/daylapse/notes/2026-12-11.md
+---
+type: day-log
+day: 2026-12-11
+created: 2026-12-11 16:44
+provenance: tool
+tool: daylapse
+frames: 135
+```
+
+The body carries tasks, then planner entries as `- 09:00 - 10:30 text` (Obsidian's Day
+Planner shape), then the notes.
+
+Two notes on using the CLI in a script: every subcommand takes `--day`, and the indexer
+honours `DAYLAPSE_DATA` for its database directory, which is what makes a throwaway
+archive possible (`DAYLAPSE_DATA=/tmp/demo/… daylapse-index index --dir /tmp/demo/frames`).
+
+### 8.0 The panel in pictures
+
+Every screenshot below came out of `ci/demo-shots.sh`, which builds a throwaway archive
+in `/tmp/dl-demo`: 135 synthetic frames drawn by ImageMagick with generic window names
+(Editor, Browser, Terminal) and grey content blocks, five planner entries, one frame
+note and one day note. No real screen content appears in them, and the same script can
+regenerate the set.
+
+![Whole window with frames list, preview and ribbon](screens/01-panel.png)
+
+**The whole window.** Row 1 carries Start / Pause / Stop, the state word, the age of the
+newest frame, Tasks, the Frames / Collage switch, the day selector and the interval.
+Row 2 is the find row: the Frames folder icon, the search box (aligned under the `All`
+chip) and Search. The frames list and the preview share the middle, the ribbon runs
+underneath with the capture lane above the planner lane.
+
+![Search results](screens/04-search.png)
+
+**Search.** A query returns sittings, not frames: `Dec 11 11:00–13:56 · 176 min · 45
+frames`, the application on the second line, `1 sitting · 45 frames` in the header and
+`Back to day` in the find row. The preview shows the first frame of the sitting and the
+ribbon marks the day it belongs to.
+
+![A selected planner block](screens/02-planner-selection.png)
+
+**A selected block.** Four states side by side: filled green is done, dashed green is
+planned, red is missed, and the ring is the selection — the block the arrow keys act on.
+The status bar reads `selected 14:00–15:30 · ←/→ moves 15 min`.
+
+![Preview at 156 per cent](screens/03-preview-zoom.png)
+
+**Preview zoom.** Two `+` presses put the frame at 156 %, clipped, with the percentage
+carried in the caption (`16:56 · 135 of 135 · Terminal — build and tests · 156 %`).
+Dragging inside the image pans; the pan is clamped so the frame cannot be lost.
+
+![Daily collage pane](screens/05-collage.png)
+
+**Collage pane.** The list is the days you have collages for, each row carrying the
+day's own note as its summary line (`- [ ] send the draft` here). Selecting a day
+builds its collage if it is missing and shows it in the preview.
+
+![Tasks dialog](screens/06-tasks.png)
+
+**Tasks.** One row per `- [ ]` line found in any note or planner entry, with the source
+in the header. Ticking a row closes the task; nothing else is in this dialog.
+
+![Frames list detail](screens/07-frames-list.png)
+
+**The write-once rule in the frames list.** A run of the same window is written once and
+the rows beneath keep only their time, so a change of window is the only thing that
+draws the eye. Every fourth row here is a block start; the rest are bare times.
+
+![Ribbon detail](screens/08-ribbon.png)
+
+**Ribbon detail.** The upper 14 px lane is capture (blue where frames exist, amber where
+the person paused, empty where the machine slept); the lower 30 px lane is the planner
+on 30-minute cells; the ruler closes the day with a right-aligned `24`.
 
 ### 8.1 Window layout
 
@@ -735,6 +880,7 @@ read, not assumed.
 | planner store | `bin/daylapse-index slot ls --day YYYY-MM-DD` and compare with the intended range |
 | planner UI | `DAYLAPSE_GUI_DEBUG=1` instance; journal lines `ribbon select id=`, `ribbon open id=`, `slot editor …`, `slot editor esc: cancelled`, `splitter moved: …`, `splitter: frames=…`, `preview pan: …` |
 | panel layout | screenshot the window (`import -window <id>`) and measure pixels in it; do not trust the stylesheet to have done what it says |
+| screenshots for docs | `bash ci/demo-shots.sh docs/screens` builds a synthetic archive in `/tmp/dl-demo`, then capture the states listed in section 8.0 against it |
 | collage | `daylapse collage --list` for the picks, then delete-and-rebuild one day and compare file sizes |
 | export | `daylapse export TODAY` and read the markdown |
 
@@ -795,6 +941,15 @@ It must never change behaviour, only observation.
   14 %, which covers title, tabs and address bar there; a different resolution may need
   a different strip.
 - **One timezone, one user.** `day` strings assume a single local timezone.
+- **A rewritten frame line is not in the full-text index.** `daylapse label` writes
+  `frames.label`, and the panel shows it, but `frames_fts` keeps the OCR text and the
+  automatic title. Search therefore finds what the screen said, not what the person
+  wrote. Fixing it means either rebuilding that frame's FTS row on label or querying
+  `label` beside the index; until then treat search as an archive-of-OCR feature.
+- **A day of near-identical frames collapses to one collage cell.** The first selection
+  step drops runs whose neighbouring frames differ by a mean of ≤2, which is correct for
+  a real day and looks broken on the synthetic demo where every frame is the same
+  drawing with a different word.
 
 ---
 
