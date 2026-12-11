@@ -115,6 +115,23 @@ def db(create: bool = True) -> sqlite3.Connection:
               created    INTEGER NOT NULL,
               done_at    INTEGER
             );
+            CREATE TABLE IF NOT EXISTS slots (
+              id      INTEGER PRIMARY KEY,
+              day     TEXT NOT NULL,
+              start   INTEGER NOT NULL,
+              end     INTEGER NOT NULL,
+              text    TEXT NOT NULL,
+              done    INTEGER NOT NULL DEFAULT 0,
+              created INTEGER NOT NULL,
+              updated INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS slots_day ON slots(day, start);
+            CREATE VIRTUAL TABLE IF NOT EXISTS slots_fts USING fts5(
+              body,
+              day     UNINDEXED,
+              slot_id UNINDEXED,
+              tokenize='unicode61'
+            );
             """
         )
         con.commit()
@@ -467,6 +484,20 @@ def cmd_search(args) -> int:
     except sqlite3.OperationalError:
         pass
 
+    # Planner entries answer the same question from the other side: what you
+    # wrote down at the time, rather than what was on screen.
+    slots: list[dict] = []
+    try:
+        for r in con.execute(
+            "SELECT s.id, s.day, s.start, s.end, s.text, s.done "
+            "FROM slots_fts t JOIN slots s ON s.id = t.slot_id "
+            "WHERE slots_fts MATCH ? ORDER BY s.start ASC LIMIT 50",
+            (fts_query(args.query),),
+        ):
+            slots.append(dict(r))
+    except sqlite3.OperationalError:
+        pass
+
     if args.json:
         print(
             json.dumps(
@@ -474,15 +505,16 @@ def cmd_search(args) -> int:
                     "query": args.query,
                     "sessions": sessions,
                     "notes": notes,
+                    "slots": slots,
                     "total_frames": total,
                     "db": DB_PATH,
                 },
                 ensure_ascii=False,
             )
         )
-        return 0 if (sessions or notes) else 2
+        return 0 if (sessions or notes or slots) else 2
 
-    if not sessions and not notes:
+    if not sessions and not notes and not slots:
         print(f'no frames match "{args.query}"')
         return 2
     if sessions:
@@ -505,6 +537,11 @@ def cmd_search(args) -> int:
             where = "day note" if n["kind"] == "day" else os.path.basename(n["frame_path"])
             first = n["text"].splitlines()[0][:70]
             print(f"    {stamp}  {where:<20}  {first}")
+    if slots:
+        print(f"  {len(slots)} planner entr{'y' if len(slots) == 1 else 'ies'} mention it:")
+        for s in slots[:6]:
+            mark = "✓" if s["done"] else " "
+            print(f"    {s['day']}  {fmt_hm(s['start'])}–{fmt_hm(s['end'])} {mark}  {s['text'][:70]}")
     return 0
 
 
@@ -789,6 +826,132 @@ def cmd_meta(args) -> int:
     return 0
 
 
+def day_bounds(day: str) -> tuple[int, int]:
+    d = datetime.strptime(day, "%Y-%m-%d")
+    start = int(d.timestamp())
+    return start, start + 86400
+
+
+SLOT_RE = re.compile(
+    r"^\s*(\d{1,2})(?:[:.](\d{2}))?\s*(?:-|–|—|to)\s*(\d{1,2})(?:[:.](\d{2}))?\s*(.*)$",
+    re.IGNORECASE,
+)
+
+
+def parse_slot_spec(spec: str) -> tuple[int, int, str] | None:
+    """`9:00 - 10:00 Udemy course` -> (540, 600, 'Udemy course') in minutes."""
+    m = SLOT_RE.match(spec or "")
+    if not m:
+        return None
+    h1, m1, h2, m2, text = m.groups()
+    start = int(h1) * 60 + int(m1 or 0)
+    end = int(h2) * 60 + int(m2 or 0)
+    if end <= start:                    # 23:30 - 00:30 reads as the next day
+        end += 24 * 60
+    if not (0 <= start < 24 * 60) or end - start > 24 * 60:
+        return None
+    return start, end, text.strip()
+
+
+def fmt_hm(epoch: int) -> str:
+    return datetime.fromtimestamp(epoch).strftime("%H:%M")
+
+
+def slot_sync_fts(con: sqlite3.Connection, slot_id: int) -> None:
+    con.execute("DELETE FROM slots_fts WHERE slot_id = ?", (slot_id,))
+    row = con.execute("SELECT day, text FROM slots WHERE id = ?", (slot_id,)).fetchone()
+    if not row:
+        return
+    con.execute(
+        "INSERT INTO slots_fts(body, day, slot_id) VALUES (?, ?, ?)",
+        (row["text"], row["day"], slot_id),
+    )
+
+
+def cmd_slot(args) -> int:
+    """Planner entries: a time range and a line of text, 30-minute grid in the panel."""
+    con = db()
+    day = args.day or datetime.now().strftime("%Y-%m-%d")
+    action = args.action
+
+    if action == "add":
+        spec = " ".join(args.rest).strip()
+        parsed = parse_slot_spec(spec)
+        if not parsed:
+            print("need a time range: slot add \"09:00-10:00 what happened\"", file=sys.stderr)
+            return 2
+        start_min, end_min, text = parsed
+        base, end_of_day = day_bounds(day)
+        start = base + start_min * 60
+        end = base + end_min * 60
+        now = int(time.time())
+        cur = con.execute(
+            "INSERT INTO slots(day, start, end, text, done, created, updated)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (day, start, end, text, 1 if args.done else 0, now, now),
+        )
+        slot_sync_fts(con, cur.lastrowid)
+        con.commit()
+        print(f"#{cur.lastrowid}  {day}  {fmt_hm(start)}–{fmt_hm(end)}  {text}")
+        return 0
+
+    if action == "ls":
+        day = args.day
+        if day:
+            rows = con.execute(
+                "SELECT * FROM slots WHERE day = ? ORDER BY start, id", (day,)
+            ).fetchall()
+        else:
+            rows = con.execute(
+                "SELECT * FROM slots WHERE day >= ? ORDER BY day, start, id",
+                ((args.since or datetime.now().strftime("%Y-%m-%d")),),
+            ).fetchall()
+        if args.json:
+            print(json.dumps([dict(r) for r in rows], default=str, indent=2))
+            return 0
+        if not rows:
+            print("no entries")
+            return 0
+        for r in rows:
+            mark = "✓" if r["done"] else " "
+            print(f"#{r['id']:<3} {mark} {r['day']}  {fmt_hm(r['start'])}–{fmt_hm(r['end'])}  {r['text']}")
+        return 0
+
+    # done / undone / rm / edit all take an id
+    if not args.rest or not args.rest[0].isdigit():
+        print(f"slot {action} needs an id", file=sys.stderr)
+        return 2
+    slot_id = int(args.rest[0])
+    row = con.execute("SELECT * FROM slots WHERE id = ?", (slot_id,)).fetchone()
+    if not row:
+        print(f"no entry #{slot_id}", file=sys.stderr)
+        return 1
+
+    if action == "done":
+        con.execute("UPDATE slots SET done = 1, updated = ? WHERE id = ?", (int(time.time()), slot_id))
+    elif action == "undone":
+        con.execute("UPDATE slots SET done = 0, updated = ? WHERE id = ?", (int(time.time()), slot_id))
+    elif action == "rm":
+        con.execute("DELETE FROM slots WHERE id = ?", (slot_id,))
+        con.execute("DELETE FROM slots_fts WHERE slot_id = ?", (slot_id,))
+    elif action == "edit":
+        spec = " ".join(args.rest[1:]).strip()
+        parsed = parse_slot_spec(spec)
+        if not parsed:
+            print("need a time range: slot edit 4 \"10:00-11:00 new text\"", file=sys.stderr)
+            return 2
+        start_min, end_min, text = parsed
+        base, _ = day_bounds(row["day"])
+        con.execute(
+            "UPDATE slots SET start = ?, end = ?, text = ?, updated = ? WHERE id = ?",
+            (base + start_min * 60, base + end_min * 60, text, int(time.time()), slot_id),
+        )
+        slot_sync_fts(con, slot_id)
+    con.commit()
+    print(f"#{slot_id} {action} ok")
+    return 0
+
+
 def cmd_export(args) -> int:
     """One markdown file per day: day note, notes on frames, open tasks."""
     con = db(create=os.path.exists(DB_PATH))
@@ -799,6 +962,9 @@ def cmd_export(args) -> int:
     ).fetchall()
     todos = con.execute(
         "SELECT text, done, epoch FROM todos WHERE day = ? ORDER BY done ASC, id ASC", (day,)
+    ).fetchall()
+    slots = con.execute(
+        "SELECT start, end, text, done FROM slots WHERE day = ? ORDER BY start, id", (day,)
     ).fetchall()
     frames = con.execute(
         "SELECT epoch, path, app, title, url, changed FROM frames WHERE day = ? ORDER BY epoch",
@@ -814,6 +980,7 @@ def cmd_export(args) -> int:
         "ai_tool: daylapse",
         f"frames: {len(frames)}",
         f"notes: {len(rows)}",
+        f"slots: {len(slots)}",
         "tags: [daylapse, day-log]",
         "---",
         "",
@@ -833,6 +1000,14 @@ def cmd_export(args) -> int:
         lines += ["**Tasks**", ""]
         for t in todos:
             lines.append(f"- [{'x' if t['done'] else ' '}] {t['text']}")
+        lines += [""]
+
+    if slots:
+        # Day Planner format: the same lines the user already writes in Obsidian.
+        lines += ["**Planner**", ""]
+        for s in slots:
+            mark = " ✓" if s["done"] else ""
+            lines.append(f"- {fmt_hm(s['start'])} - {fmt_hm(s['end'])} {s['text']}{mark}")
         lines += [""]
 
     frame_notes = [r for r in rows if r["kind"] == "frame"]
@@ -1173,6 +1348,15 @@ def main() -> int:
     pm = sub.add_parser("meta", help="one day's frames, titles and notes as JSON")
     pm.add_argument("--day")
     pm.set_defaults(func=cmd_meta)
+
+    psl = sub.add_parser("slot", help="planner entries for a block of time")
+    psl.add_argument("action", choices=["add", "ls", "done", "undone", "rm", "edit"])
+    psl.add_argument("rest", nargs="*")
+    psl.add_argument("--day")
+    psl.add_argument("--since")
+    psl.add_argument("--done", action="store_true", help="with add: mark it done at once")
+    psl.add_argument("--json", action="store_true")
+    psl.set_defaults(func=cmd_slot)
 
     pc = sub.add_parser("collage", help="nine distinctive frames of a day in one image")
     pc.add_argument("day", nargs="?")
