@@ -110,6 +110,7 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse collage [YYYY-MM-DD]` | nine distinctive frames of the day in one labelled image |
 | `daylapse slot add "09:00-10:00 text"` | a planner entry for a block of time |
 | `daylapse slot ls [--day D]`, `done N`, `undone N`, `rm N`, `edit N "10:00-11:00 text"` | the planner from a shell |
+| `daylapse label --frame PATH --text "what it was"` | rename one frame's line |
 | `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
@@ -289,7 +290,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
 - **Folder row** — the frames path, a button that opens the frames directory, **Collage** for the current day, **Tasks (N)** with the open count, and a day selector for browsing earlier days.
 - **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
-- **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; double-click opens the file.
+- **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). Double-click a row to rewrite that text in place: Enter or clicking away saves, Esc cancels, an empty field restores the automatic title. A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; the preview's double-click opens the full image.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and title. Double-click opens the full image.
 - **Note editor** — under the preview. Writes to the selected frame; with no frame selected it edits the day note. Saving is automatic — after a 0.7 s pause, on leaving the box, on close and on quit — with the status line confirming `note autosaved HH:MM:SS`. `Ctrl+S` still works as an immediate flush for anyone in the habit, and `- [ ]` lines become tasks.
 - **Ribbon** — fourteen days on one axis at the bottom of the window, scrolled horizontally. The upper lane is read-only: blue where frames were captured, amber where capture was paused, empty where the laptop was idle or asleep. The lower lane is the planner, divided into 30-minute cells. Click the capture lane to jump the frame list to that minute; click an empty cell to type an entry; click an entry to edit it. `Fit day` squeezes a whole day into the width, `Ctrl+wheel` zooms, `Shift+wheel` jumps a day.
@@ -305,6 +306,8 @@ daylapse-gui --search "platform engineering"   # open the panel with a query
 daylapse-gui --search ""                       # drop the filter, back to today
 daylapse-gui --tasks                           # open the task list
 daylapse-gui --note "text for the current frame"  # drop a note in, autosaves
+daylapse-gui --label "what this frame was"        # rename the selected row
+daylapse-gui --label-edit                         # open that field for the selected row
 daylapse-gui --slot "13:00-14:00 write the recap"  # open the planner editor on today
 daylapse-gui --zoom=fit|60                        # whole day, or 60 px per hour
 daylapse-gui --hidden                          # start minimised to the tray
