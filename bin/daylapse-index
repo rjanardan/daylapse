@@ -837,20 +837,25 @@ def cmd_meta(args) -> int:
 
 
 def cmd_label(args) -> int:
-    """Rename one frame: the line that sits after its time in the panel."""
+    """Hand-written text for one frame: replaces the automatic title, and carries
+    tasks. A line of the form `- [ ] thing` becomes a task, exactly as it did in a
+    note, so the panel needs no second editor."""
     con = db()
     if not args.frame:
-        print("label needs --frame PATH (or --at EPOCH)", file=sys.stderr)
+        print("label needs --frame PATH", file=sys.stderr)
         return 2
-    row = con.execute("SELECT path, day FROM frames WHERE path = ?", (args.frame,)).fetchone()
+    row = con.execute(
+        "SELECT path, day, epoch FROM frames WHERE path = ?", (args.frame,)
+    ).fetchone()
     if not row:
         print(f"no indexed frame at {args.frame}", file=sys.stderr)
         return 1
-    text = (args.text or "").strip()
+    text = (args.text or "").strip()[:MAX_NOTE]
     con.execute("UPDATE frames SET label = ? WHERE path = ?", (text, args.frame))
+    added = sync_todos(con, text, row["day"], row["epoch"], row["path"]) if text else 0
     con.commit()
     if text:
-        print(f"label set: {fmt_hm(int(os.path.getmtime(args.frame)))} {text}")
+        print(f"label set: {fmt_hm(row['epoch'])} {text}" + (f"  (+{added} task)" if added else ""))
     else:
         print("label cleared")
     return 0
@@ -1040,13 +1045,17 @@ def cmd_export(args) -> int:
             lines.append(f"- {fmt_hm(s['start'])} - {fmt_hm(s['end'])} {s['text']}{mark}")
         lines += [""]
 
-    frame_notes = [r for r in rows if r["kind"] == "frame"]
-    if frame_notes:
-        lines += ["**Annotated frames**", ""]
-        for r in frame_notes:
+    labelled = con.execute(
+        "SELECT path, epoch, label FROM frames"
+        " WHERE day = ? AND label <> '' ORDER BY epoch",
+        (day,),
+    ).fetchall()
+    if labelled:
+        lines += ["**Labelled frames**", ""]
+        for r in labelled:
             stamp = datetime.fromtimestamp(r["epoch"]).strftime("%H:%M")
-            lines.append(f"- **{stamp}** — {r['text'].replace(chr(10), ' ')}")
-            lines.append(f"  ![[{r['frame_path']}]]")
+            lines.append(f"- **{stamp}** — {r['label'].replace(chr(10), ' ')}")
+            lines.append(f"  ![[{r['path']}]]")
         lines += [""]
 
     captured = [f for f in frames]

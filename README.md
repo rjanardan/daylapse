@@ -153,25 +153,26 @@ Cost measured on this repository's own archive: 363 frames indexed in 88 seconds
 
 The indexer runs inside the capture loop for each new frame, niced, and never fails the capture: if `tesseract` is missing the frame is still recorded and the video still builds.
 
-## Notes and tasks
+## Labels and tasks
 
-The archive says what was on screen. The note says what it meant.
+The archive says what was on screen. The label says what it meant, and it is the only text you type.
 
-- **A note on a frame** — select the moment and type in the box under the preview. It saves itself 0.7 s after you stop typing, when you leave the box, when you close the window and on quit; there is nothing to press. Annotated rows carry a pencil (`✎`) in the list and `✎ Notes` filters the day down to them.
-- **A note on the day** — the same box with no frame selected (after **Back to day**), for the recap: what this day was about.
-- **A task** — any line starting with `- [ ]` inside any note becomes a task, with `- [x]` closing it. `daylapse todo add "text"` and `daylapse todo done 3` work from a shell. **Tasks (N)** in the panel opens the list with checkboxes.
+- **Rename a frame** — double-click its row: a field opens over the text after the time. Enter or clicking away saves, Esc cancels, an empty field restores the automatic title. The words are stored in `frames.label` and outrank the OCR title, the site and the application everywhere: the list, the preview caption and the day export.
+- **A repeated title is written once.** A run of the same label appears at the frame where it starts; the rows under it carry only their time, so a change of window is the only thing that draws the eye.
+- **Tasks live in the label.** A line of the form `- [ ] something` inside the label becomes a task, `- [x]` closes it, and **Tasks (N)** lists them with checkboxes. Because the label is one line, one label carries one task; keep the sentence short or add the task to a planner entry instead.
+- **✎ Edited** filters the day down to the frames you have written on. Machine titles never appear there, so the filter answers "what did I mark as worth remembering".
 
 ```
-daylapse note --frame ~/Videos/daylapse/frames/2026-12-11/20261211-091900.jpg "Started the panel rework"
-daylapse note --day 2026-12-11 "Mostly on the course; two hours lost to packaging."
-daylapse notes --day 2026-12-11
+daylapse label --frame ~/Videos/daylapse/frames/2026-12-11/20261211-114400.jpg --text "Ribbon work: two lanes"
+daylapse label --frame PATH --text "- [ ] send the screenshots"
+daylapse label --frame PATH --text ""            # clear, back to the automatic title
 daylapse todos
 daylapse export 2026-12-11        # → ~/.local/share/daylapse/notes/2026-12-11.md
 ```
 
-The export is the bridge to a real journal: frontmatter, the day note, the tasks as markdown checkboxes, each annotated frame with its time and an embed, and a one-line summary of what was captured. Nothing leaves the machine, and the SQLite file is the index, not the archive — the markdown is what you keep.
+The export writes the day note (if one was set from a shell with `daylapse note --day`), the tasks as markdown checkboxes under **Tasks**, the planner entries under **Planner**, and every labelled frame under **Labelled frames** with its time and an embed.
 
-Tasks are strings, deduplicated by text. Deleting the `- [ ]` line from a note does not delete the task; close it with `todo done` instead. Notes match search too, so a phrase you wrote is findable even when no screen ever showed it.
+Older archives may carry notes written before this: they still exist in the database, still match search, and the pencil marks the frames that have one. Nothing is deleted, and `daylapse note` remains available for a day-level sentence.
 
 ## The planner ribbon
 
@@ -291,8 +292,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Folder row** — the frames path, a button that opens the frames directory, **Collage** for the current day, **Tasks (N)** with the open count, and a day selector for browsing earlier days.
 - **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
 - **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A run of the same title is written once, at the frame where it starts; the rows under it keep only their time, so a change of window is the only thing that draws the eye. Double-click a row to rewrite that text in place: Enter or clicking away saves, Esc cancels, an empty field restores the automatic title. A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; the preview's double-click opens the full image.
-- **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and title. Double-click opens the full image.
-- **Note editor** — under the preview. Writes to the selected frame; with no frame selected it edits the day note. Saving is automatic — after a 0.7 s pause, on leaving the box, on close and on quit — with the status line confirming `note autosaved HH:MM:SS`. `Ctrl+S` still works as an immediate flush for anyone in the habit, and `- [ ]` lines become tasks.
+- **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and label. It is the tallest thing in the window because the note box that used to sit under it is gone; double-click opens the full image.
 - **Ribbon** — fourteen days on one axis at the bottom of the window, scrolled horizontally. The upper lane is read-only: blue where frames were captured, amber where capture was paused, empty where the laptop was idle or asleep. The lower lane is the planner, divided into 30-minute cells. Click the capture lane to jump the frame list to that minute; click an empty cell to type an entry; click an entry to edit it. `Fit day` squeezes a whole day into the width, `Ctrl+wheel` zooms, `Shift+wheel` jumps a day.
 - **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Open frames folder, Tasks, Show window and Quit. Closing the window leaves it running in the tray.
 
@@ -305,7 +305,7 @@ daylapse-gui --action=start|pause|resume|stop
 daylapse-gui --search "platform engineering"   # open the panel with a query
 daylapse-gui --search ""                       # drop the filter, back to today
 daylapse-gui --tasks                           # open the task list
-daylapse-gui --note "text for the current frame"  # drop a note in, autosaves
+daylapse-gui --note "text for the current frame"  # alias for --label
 daylapse-gui --label "what this frame was"        # rename the selected row
 daylapse-gui --label-edit                         # open that field for the selected row
 daylapse-gui --slot "13:00-14:00 write the recap"  # open the planner editor on today

@@ -895,7 +895,7 @@ public:
         framesTitle_ = new QLabel("Frames today", this);
         framesTitle_->setStyleSheet("font-weight: 600;");
         filterAll_ = new QPushButton("All", this);
-        filterNotes_ = new QPushButton("✎ Notes", this);
+        filterNotes_ = new QPushButton("✎ Edited", this);
         for (QPushButton *b : {filterAll_, filterNotes_}) {
             b->setCheckable(true);
             b->setFlat(true);
@@ -943,29 +943,8 @@ public:
         previewLay->addWidget(previewTitle);
         previewLay->addWidget(preview_, 1);
 
-        // ---- note editor --------------------------------------------------------
-        // The video selector that used to live here is gone: the day video is a
-        // CLI concern now. This is the human half of the record — what the frame
-        // cannot say.
-        auto *noteHeader = new QHBoxLayout;
-        noteTitle_ = new QLabel("Note for this frame", this);
-        noteTitle_->setStyleSheet("font-weight: 600;");
-        auto *noteHint = new QLabel("- [ ] text becomes a task", this);
-        {
-            QPalette pal = noteHint->palette();
-            QColor c = pal.color(QPalette::WindowText);
-            c.setAlphaF(0.6);
-            pal.setColor(QPalette::WindowText, c);
-            noteHint->setPalette(pal);
-        }
-        noteHeader->addWidget(noteTitle_, 1);
-        noteHeader->addWidget(noteHint, 0);
-        previewLay->addLayout(noteHeader);
-        noteEdit_ = new QPlainTextEdit(this);
-        noteEdit_->setPlaceholderText("What happened here?  Saved as you type, and when you leave the box");
-        // Two lines: enough for a label, small enough to leave the preview the room.
-        noteEdit_->setFixedHeight(QFontMetrics(noteEdit_->font()).lineSpacing() * 2 + 18);
-        previewLay->addWidget(noteEdit_);
+        // There is no separate note box: the row's own text carries the words,
+        // a long sentence or a "- [ ] task", and the preview keeps the height.
         split->addWidget(previewBox);
         split->setStretchFactor(0, 0);
         split->setStretchFactor(1, 1);
@@ -1082,12 +1061,9 @@ public:
                         openSlotFromSpec(cmd.mid(QString("slot\t").size()));
                     }
                     else if (cmd.startsWith("note\t")) {
-                        // Text arrives from a shell or a hotkey; the editor's own
-                        // autosave does the writing, exactly as when you type.
-                        const QString text = cmd.mid(QString("note\t").size());
-                        noteEdit_->setFocus();
-                        noteEdit_->setPlainText(text);
-                        noteEdit_->moveCursor(QTextCursor::End);
+                        // "note" and "label" are the same thing now: the text after
+                        // the row's time. Kept as an alias so old hotkeys work.
+                        renameCurrent(cmd.mid(QString("note\t").size()));
                     }
                     else if (cmd.startsWith("search\t")) {
                         searchEdit_->setText(cmd.mid(QString("search\t").size()));
@@ -1135,23 +1111,9 @@ public:
                 clearSearch();
         });
 
-        // ---- notes and filters ---------------------------------------------------
-        // Notes save themselves. A 700 ms pause is long enough to batch typing and
-        // short enough that a stolen focus or a slammed laptop lid costs nothing;
-        // Ctrl+S remains as an immediate flush but is not the way the box works.
-        noteSave_ = new QTimer(this);
-        noteSave_->setSingleShot(true);
-        noteSave_->setInterval(700);
-        connect(noteSave_, &QTimer::timeout, this, [this] { saveNote(false); });
-        connect(noteEdit_, &QPlainTextEdit::textChanged, this, [this] {
-            if (loadingNote_)
-                return;
-            noteDirty_ = true;
-            noteSave_->start();
-        });
-        noteEdit_->installEventFilter(this);
-        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { saveNote(false); });
-        new QShortcut(QKeySequence::Save, this, [this] { saveNote(true); });
+        // ---- filters -------------------------------------------------------------
+        // Ctrl+S commits the row being renamed, which is the only editable text left.
+        new QShortcut(QKeySequence::Save, this, [this] { commitLabelEdit(); });
         connect(filterAll_, &QPushButton::clicked, this, [this] {
             filterMode_ = 0;
             filterAll_->setChecked(true);
@@ -1224,10 +1186,8 @@ public:
 
     void openNote(const QString &text)
     {
-        showWindow();
-        noteEdit_->setPlainText(text);
-        noteEdit_->moveCursor(QTextCursor::End);
-        noteEdit_->setFocus();
+        showWindow();      // --note is a synonym for --label on the selected row
+        renameCurrent(text);
     }
 
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
@@ -1290,8 +1250,6 @@ protected:
     // depends on the person remembering a keystroke.
     bool eventFilter(QObject *obj, QEvent *ev) override
     {
-        if (obj == noteEdit_ && ev->type() == QEvent::FocusOut && noteDirty_)
-            saveNote(false);
         if (obj == labelEdit_) {
             if (ev->type() == QEvent::KeyPress
                 && static_cast<QKeyEvent *>(ev)->key() == Qt::Key_Escape) {
@@ -1322,8 +1280,6 @@ protected:
 
     void closeEvent(QCloseEvent *e) override
     {
-        if (noteDirty_)
-            saveNote(false);
         if (tray_->isVisible()) {
             hide();
             e->ignore();
@@ -1618,20 +1574,19 @@ private:
         if (!force && day == metaDay_ && !frameMeta_.isEmpty())
             return;
         frameMeta_.clear();
-        dayNote_.clear();
         const QString json = run(QString("daylapse-index meta --day %1").arg(day), 8000);
         const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
         if (!doc.isObject())
             return;
         const QJsonObject root = doc.object();
-        dayNote_ = root.value("day_note").toString();
         openTasks_ = root.value("todo_count").toInt();
         for (const QJsonValue &v : root.value("frames").toArray()) {
             const QJsonObject f = v.toObject();
             frameMeta_.insert(
                 f.value("path").toString(),
                 {f.value("label").toString(), f.value("url").toString(),
-                 f.value("note").toString(), QString::number(f.value("changed").toInt())});
+                 f.value("note").toString(), QString::number(f.value("changed").toInt()),
+                 f.value("custom").toBool() ? "1" : "0"});
         }
         metaDay_ = day;
         tasksBtn_->setText(openTasks_ > 0 ? QString("Tasks (%1)").arg(openTasks_) : QString("Tasks"));
@@ -1653,14 +1608,15 @@ private:
 
         int shown = 0;
         for (const auto &fi : files)
-            if (filterMode_ == 0 || !frameMeta_.value(fi.absoluteFilePath()).value(2).isEmpty())
+            if (filterMode_ == 0 || frameMeta_.value(fi.absoluteFilePath()).value(4) == "1")
                 ++shown;
-        const QString label = day == todayString()
-                                  ? QString("Frames today — %1 (%2)").arg(day).arg(files.size())
-                                  : QString("Frames — %1 (%2)").arg(day).arg(files.size());
-        framesTitle_->setText(filterMode_ == 1
-                                  ? QString("%1 · %2 annotated").arg(label).arg(shown)
-                                  : label);
+        // The title has to stay short when filtered: the pane is a fixed width and
+        // a suffix on the long form was simply clipped.
+        framesTitle_->setText(
+            filterMode_ == 1
+                ? QString("Edited — %1 (%2 of %3)").arg(day).arg(shown).arg(files.size())
+                : (day == todayString() ? QString("Frames today — %1 (%2)").arg(day).arg(files.size())
+                                        : QString("Frames — %1 (%2)").arg(day).arg(files.size())));
 
         const QString keep = currentFramePath();
         if (!force && framesList_->count() == shown && shown > 0) {
@@ -1678,8 +1634,9 @@ private:
         for (const auto &fi : files) {
             const QString path = fi.absoluteFilePath();
             const QStringList meta = frameMeta_.value(path);
-            const QString note = meta.value(2);
-            if (filterMode_ == 1 && note.isEmpty())
+            const QString note = meta.value(2);            // kept for the pencil only
+            const bool edited = meta.value(4) == "1";
+            if (filterMode_ == 1 && !edited)
                 continue;
 
             const QString n = fi.completeBaseName();      // 20261207-214600
@@ -1757,80 +1714,10 @@ private:
                                       .arg(framesList_->count())
                                       .arg(what.isEmpty() ? QString() : "   ·   " + what));
         ribbon_->setSelected(frameEpoch(path));
-        loadNoteFor(path);
     }
 
     // The editor follows the selection, but never throws away unsaved typing:
     // arrow-keying through a day should not cost you a sentence.
-    void loadNoteFor(const QString &path)
-    {
-        const QString incoming = path.isEmpty() ? dayNote_ : frameMeta_.value(path).value(2);
-        // Same frame, same text: touching the editor would move the caret to the
-        // start of the note, and autosave used to do exactly that mid-sentence.
-        if (path == notePath_ && incoming == noteEdit_->toPlainText())
-            return;
-        if (noteDirty_ && path == notePath_)
-            return;
-        if (noteDirty_)
-            saveNote(true);
-        notePath_ = path;
-        loadingNote_ = true;
-        noteEdit_->setPlainText(incoming);
-        loadingNote_ = false;
-        if (!incoming.isEmpty())
-            noteEdit_->moveCursor(QTextCursor::End);   // keep writing at the end
-        noteDirty_ = false;
-        noteTitle_->setText(path.isEmpty() ? "Day note" : "Note for this frame");
-    }
-
-    void saveNote(bool explicitSave)
-    {
-        if (!noteDirty_ && !explicitSave)
-            return;
-        const QString path = notePath_;
-        QString cmd;
-        if (path.isEmpty()) {
-            const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
-            cmd = QString("daylapse-index note --day %1").arg(day);
-        } else {
-            QString escaped = path;
-            escaped.replace("'", "'\\''");
-            cmd = QString("daylapse-index note --frame '%1'").arg(escaped);
-        }
-
-        QProcess p;
-        p.start("/bin/bash", {"-lc", cmd});
-        if (!p.waitForStarted(2000)) {
-            statusBar()->showMessage("could not start daylapse-index", 5000);
-            return;
-        }
-        p.write(noteEdit_->toPlainText().toUtf8());
-        p.closeWriteChannel();
-        p.waitForFinished(6000);
-
-        noteDirty_ = false;
-        const QString text = noteEdit_->toPlainText();
-        bool hadNote = false;
-        if (path.isEmpty()) {
-            dayNote_ = text;
-        } else if (frameMeta_.contains(path)) {
-            QStringList meta = frameMeta_.value(path);
-            while (meta.size() < 4)
-                meta << QString();
-            hadNote = !meta[2].trimmed().isEmpty();
-            meta[2] = text;
-            frameMeta_.insert(path, meta);
-        }
-        statusBar()->showMessage(explicitSave
-                                     ? QString("note saved %1").arg(QTime::currentTime().toString("HH:mm:ss"))
-                                     : QString("note autosaved %1").arg(QTime::currentTime().toString("HH:mm:ss")),
-                                 2500);
-        // Only rebuild the list when the pencil appears or disappears; a full
-        // rebuild on every keystroke batch would steal the selection mid-sentence.
-        if (!searchMode_ && !path.isEmpty() && hadNote != !text.trimmed().isEmpty())
-            refreshFrames(true);
-    }
-
     // Renaming a frame row in place: the field covers the text after the time.
     void startLabelEdit(QListWidgetItem *item)
     {
@@ -2229,7 +2116,6 @@ private:
     QString searchQuery_;
     bool searchMode_ = false;
     int searchHits_ = 0;
-    QPlainTextEdit *noteEdit_ = nullptr;
     QLineEdit *labelEdit_ = nullptr;
     QString labelPath_;
     QLineEdit *slotEdit_ = nullptr;
@@ -2237,18 +2123,12 @@ private:
     qint64 slotStart_ = 0;
     qint64 slotEnd_ = 0;
     int slotId_ = -1;
-    QLabel *noteTitle_ = nullptr;
     QPushButton *filterAll_ = nullptr;
     QPushButton *filterNotes_ = nullptr;
     QPushButton *tasksBtn_ = nullptr;
     QPushButton *collageBtn_ = nullptr;
     QHash<QString, QStringList> frameMeta_;   // path -> label, url, note, changed
-    QString dayNote_;
     QString metaDay_;                         // which day frameMeta_ describes
-    QString notePath_;                        // frame the editor is bound to
-    bool noteDirty_ = false;
-    bool loadingNote_ = false;
-    QTimer *noteSave_ = nullptr;
     int filterMode_ = 0;                      // 0 = all frames, 1 = annotated only
     int openTasks_ = 0;
     FramePreview *preview_ = nullptr;

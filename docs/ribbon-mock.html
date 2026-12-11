@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>daylapse ribbon — layout proposal</title>
+<style>
+  :root { --cap:#3f7fbf; --cap2:#7aa7d4; --amber:#f6ac28; --plan:#5b8f6a; --plan2:#2f5a3d; }
+  * { box-sizing: border-box; }
+  body { margin:0; color:var(--foreground); font-size:13px; }
+  .wrap { display:flex; flex-direction:column; gap:18px; padding:4px 0 8px; }
+  .panel { border:1px solid var(--border); border-radius:8px; overflow:hidden; background:transparent; }
+  .bar { display:flex; align-items:center; gap:8px; padding:6px 10px; border-bottom:1px solid var(--border); font-size:12px; color:var(--muted-foreground); }
+  .bar b { color:var(--foreground); font-weight:600; }
+  .spacer { flex:1; }
+  .chip { border:1px solid var(--border); border-radius:5px; padding:2px 7px; }
+  .chip.on { border-color:var(--accent); color:var(--accent); }
+  .canvas { position:relative; overflow-x:hidden; }
+  .strip { position:relative; height:14px; background:color-mix(in srgb, var(--foreground) 6%, transparent); }
+  .cap { position:absolute; top:0; height:14px; background:var(--cap); }
+  .pause { position:absolute; top:0; height:14px; background:var(--amber); }
+  .hours { position:relative; height:18px; border-top:1px solid var(--border);
+           background-image:repeating-linear-gradient(to right, color-mix(in srgb, var(--foreground) 12%, transparent) 0 1px, transparent 1px 60px); }
+  .hours span { position:absolute; top:2px; font-size:10px; color:var(--muted-foreground); transform:translateX(2px); }
+  .plan { position:relative; height:30px; border-top:1px solid var(--border);
+          background-image:repeating-linear-gradient(to right, color-mix(in srgb, var(--foreground) 10%, transparent) 0 1px, transparent 1px 30px); }
+  .blk { position:absolute; top:3px; height:24px; border-radius:4px; font-size:10px; line-height:24px;
+         padding:0 5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .done { background:var(--plan); color:#fff; }
+  .todo { border:1px dashed var(--plan); color:var(--plan); background:transparent; }
+  .now { position:absolute; top:0; bottom:0; width:2px; background:var(--amber); }
+  .now::after { content:"now"; position:absolute; top:-16px; left:-8px; font-size:10px; color:var(--amber); }
+  .days { display:flex; font-size:11px; color:var(--muted-foreground); border-bottom:1px solid var(--border); }
+  .day { padding:3px 6px; border-right:1px solid var(--border); }
+  .day.today { color:var(--foreground); font-weight:600; }
+  .legend { display:flex; gap:14px; font-size:11px; color:var(--muted-foreground); padding:0 2px; }
+  .k { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+  table { border-collapse:collapse; font-size:12px; }
+  td, th { border-bottom:1px solid var(--border); padding:4px 8px; text-align:left; }
+  code { font-size:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="panel">
+    <div class="bar">
+      <b>Ribbon</b>
+      <span class="chip">◀ Wed 09</span><span class="chip on">Thu 10</span><span class="chip">Today 11</span><span class="chip">Sat 13 ▶</span>
+      <span class="spacer"></span>
+      <span class="chip">Fit day</span><span class="chip">48 px/h</span><span class="chip">–</span><span class="chip">+</span>
+      <span class="chip">Today</span>
+    </div>
+    <div class="days" style="padding-left:8px">
+      <div class="day" style="flex:0 0 240px">Wed 10 Dec</div>
+      <div class="day today" style="flex:0 0 240px">Thu 11 Dec</div>
+      <div class="day" style="flex:0 0 240px">Fri 12 Dec</div>
+      <div class="day" style="flex:1">Sat 13</div>
+    </div>
+    <div class="canvas" style="padding:0 8px 6px">
+      <div class="strip" style="margin-top:6px;width:720px">
+        <div class="cap" style="left:0;width:180px"></div>
+        <div class="pause" style="left:180px;width:24px"></div>
+        <div class="cap" style="left:204px;width:96px"></div>
+        <div class="cap" style="left:300px;width:40px;opacity:.45"></div>
+        <div class="cap" style="left:340px;width:150px"></div>
+        <div class="cap" style="left:520px;width:60px"></div>
+      </div>
+      <div class="plan" style="width:720px">
+        <div class="blk done" style="left:60px;width:60px">Udemy course 09:00–09:30</div>
+        <div class="blk done" style="left:120px;width:60px">Udemy course 09:30–10:00</div>
+        <div class="blk done" style="left:240px;width:120px">10:00–11:00 Paper: knowledge lifecycle</div>
+        <div class="blk todo" style="left:420px;width:60px">13:00–13:30 Lunch</div>
+        <div class="blk todo" style="left:480px;width:120px">13:30–14:30 Write recap</div>
+        <div class="now" style="left:455px"></div>
+      </div>
+      <div class="hours" style="width:720px">
+        <span style="left:0">00</span><span style="left:60px">02</span><span style="left:120px">04</span>
+        <span style="left:180px">06</span><span style="left:240px">08</span><span style="left:300px">10</span>
+        <span style="left:360px">12</span><span style="left:420px">14</span><span style="left:480px">16</span>
+        <span style="left:540px">18</span><span style="left:600px">20</span><span style="left:660px">22</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i class="k" style="background:var(--cap)"></i>captured</span>
+    <span><i class="k" style="background:var(--amber)"></i>paused</span>
+    <span><i class="k" style="border:1px solid var(--border)"></i>idle or asleep</span>
+    <span><i class="k" style="background:var(--plan)"></i>entry, done or in the past</span>
+    <span><i class="k" style="border:1px dashed var(--plan)"></i>entry planned</span>
+    <span><i class="k" style="background:var(--amber);width:2px"></i>now</span>
+  </div>
+
+  <table>
+    <tr><th>Element</th><th>Height</th><th>Click</th></tr>
+    <tr><td>Capture ribbon (read only)</td><td>14 px</td><td>jumps the frame list to that minute</td></tr>
+    <tr><td>Planner ribbon (editable)</td><td>30 px, 30-minute cells</td><td>empty cell opens an entry box; block opens it for editing</td></tr>
+    <tr><td>Hour ruler</td><td>18 px</td><td>click jumps by hour; drag pans</td></tr>
+    <tr><td>Day header</td><td>20 px, sticky</td><td>click centres that day</td></tr>
+  </table>
+
+</div>
+</body>
+</html>
