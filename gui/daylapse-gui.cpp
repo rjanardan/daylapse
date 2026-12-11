@@ -1290,6 +1290,8 @@ public:
         dayCombo_ = new QComboBox(this);
         dayCombo_->setToolTip("Day to view");
         dayCombo_->setMinimumContentsLength(12);
+        // The date sat hard against the combo's frame; a little air on the left.
+        dayCombo_->setStyleSheet("QComboBox { padding-left: 6px; }");
         dayCombo_->setFixedHeight(24);
         controlRow->addWidget(dayCombo_, 0);
 
