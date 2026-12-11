@@ -64,6 +64,7 @@ make install         # ~/.local/bin, ~/.config/systemd/user, ~/.local/share/appl
 |---|---|
 | `bin/daylapse` | `~/.local/bin/daylapse` |
 | `bin/daylapse-index` | `~/.local/bin/daylapse-index` |
+| `bin/daylapse-move` | `~/.local/bin/daylapse-move` — carry a day's text and screens to another machine |
 | `build/daylapse-gui` | `~/.local/bin/daylapse-gui` |
 | `build/daylapse-focusd` | `~/.local/bin/daylapse-focusd` |
 | `systemd/daylapse.service` | `~/.config/systemd/user/daylapse.service` |
@@ -91,6 +92,16 @@ systemctl --user enable --now daylapse-focusd.service
 Disable with `kwriteconfig6 --file kwinrc --group Plugins --key daylapse-focusEnabled false && qdbus6 org.kde.KWin /KWin reconfigure`. Other desktops need no equivalent: their titles come from OCR, and the indexer falls back to it automatically.
 
 Install elsewhere with `make install PREFIX=/usr/local` (adjust `ExecStart` in the unit to match, since systemd does not read your shell `PATH`).
+
+## Moving to another machine
+
+Screens are a folder; the titles, OCR, notes, planner and tasks are a SQLite database that
+points at them by absolute path. `daylapse-move export` packs the database through
+SQLite's backup API — a plain `cp` of a live database drops its write-ahead log, measured
+here as 1 334 of 1 348 frames arriving — and `daylapse-move import` unpacks it, rewrites
+the path prefix when the new home is different, and checks that frame paths resolve.
+Details, including the repository clone you need on the other side and the KWin script for
+window titles: [docs/MOVING.md](docs/MOVING.md).
 
 ## Quick start
 

@@ -28,6 +28,7 @@ install: all
 	install -d $(BINDIR) $(APPDIR) $(UNITDIR) $(ICONDIR) $(KWINDIR)/daylapse-focus/contents/code
 	install -m 0755 bin/daylapse $(BINDIR)/daylapse
 	install -m 0755 bin/daylapse-index $(BINDIR)/daylapse-index
+	install -m 0755 bin/daylapse-move $(BINDIR)/daylapse-move
 	install -m 0755 build/daylapse-gui $(BINDIR)/daylapse-gui
 	install -m 0755 build/daylapse-focusd $(BINDIR)/daylapse-focusd
 	install -m 0644 desktop/daylapse.desktop $(APPDIR)/daylapse.desktop
@@ -50,7 +51,7 @@ enable-kwin-script:
 	@echo "  systemctl --user enable --now daylapse-focusd.service"
 
 uninstall:
-	rm -f $(BINDIR)/daylapse $(BINDIR)/daylapse-gui $(BINDIR)/daylapse-index $(BINDIR)/daylapse-focusd
+	rm -f $(BINDIR)/daylapse $(BINDIR)/daylapse-gui $(BINDIR)/daylapse-index $(BINDIR)/daylapse-focusd $(BINDIR)/daylapse-move
 	rm -f $(APPDIR)/daylapse.desktop
 	rm -f $(UNITDIR)/daylapse.service $(UNITDIR)/daylapse-gui.service $(UNITDIR)/daylapse-focusd.service
 	rm -rf $(KWINDIR)/daylapse-focus

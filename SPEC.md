@@ -959,6 +959,28 @@ and one of `spectacle`/`grim`/`maim`/`gnome-screenshot` for capture.
 `daylapse doctor` checks the session, the grabber and the directories. It is the first
 command to run when nothing is being captured.
 
+### 14.1 Carrying an archive to another machine
+
+`bin/daylapse-move` (installed as `daylapse-move`) is the only supported way to move an
+archive. Its contract, and the reason each part exists:
+
+- **It copies the database through SQLite's backup API**, never with `cp`. A live database
+  keeps recent rows in `daylapse.db-wal`; a file copy silently drops them. Measured while
+  writing the tool: `cp` carried 1 334 of 1 348 frames, the missing 14 rows living in a
+  4.2 MB write-ahead log.
+- **It records `pragma integrity_check` in the archive's `manifest.json`**, so a transfer
+  that corrupted the database is visible before it is imported.
+- **It rewrites absolute paths on import.** `frames.path` and `notes.frame_path` are
+  absolute; a different home needs a new prefix. `--root` names it, and the tool reports
+  how many rows changed (1 359 on the measured move).
+- **It verifies after restoring**: it prints table counts from the restored database and
+  samples up to 5 000 frame paths, telling the reader when they do not resolve yet.
+- **Screens are optional in the archive** (`--with-frames`), because they are 255 kB each
+  and are easy to copy separately; text, config and collages are always packed (9 MB).
+
+Full recipe, including the repository clone, the systemd enable step and the Plasma-only
+KWin script: `docs/MOVING.md`.
+
 ---
 
 ## 15. Verification recipes

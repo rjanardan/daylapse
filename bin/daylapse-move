@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""daylapse-move — carry a daylapse machine to another machine.
+
+The screens are one folder, but the text is not: window titles, OCR, your notes,
+planner entries and tasks live in a SQLite database beside the frames' absolute
+paths. This packs both into one archive, and unpacks them somewhere else with the
+paths rewritten if the new home is not the old one.
+
+    daylapse-move export daylapse-portable.tar.gz            # text + config + collages
+    daylapse-move export big.tar.gz --with-frames            # …and every screenshot
+    daylapse-move info daylapse-portable.tar.gz              # what is inside
+    daylapse-move import daylapse-portable.tar.gz            # onto the new machine
+    daylapse-move import big.tar.gz --root /home/other/Videos/daylapse
+
+Nothing here touches the network. Export only reads; the panel may keep running,
+because the database is copied through SQLite's own backup API rather than by
+copying the file (a plain `cp` of a live database drops its write-ahead log, which
+is exactly the recent work you would hate to lose).
+"""
+
+import argparse
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tarfile
+import tempfile
+import time
+
+DB_NAME = "daylapse.db"
+
+
+def home(*parts):
+    return os.path.join(os.path.expanduser("~"), *parts)
+
+
+def data_dir():
+    return os.environ.get("DAYLAPSE_DATA") or home(".local", "share", "daylapse")
+
+
+def media_root():
+    return os.environ.get("DAYLAPSE_DIR") or home("Videos", "daylapse")
+
+
+def config_files():
+    cfg = home(".config", "daylapse")
+    return [os.path.join(cfg, n) for n in ("config", "gui.ini")]
+
+
+def counts(db):
+    out = {}
+    try:
+        con = sqlite3.connect(db)
+        for table in ("frames", "notes", "slots", "todos"):
+            try:
+                out[table] = con.execute(f"select count(*) from {table}").fetchone()[0]
+            except sqlite3.Error:
+                out[table] = 0
+        con.close()
+    except sqlite3.Error as exc:
+        print(f"cannot read {db}: {exc}", file=sys.stderr)
+    return out
+
+
+def snapshot_db(src, dst):
+    """Copy a live database without losing its WAL."""
+    live = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+    live.execute("pragma busy_timeout=5000")
+    copy = sqlite3.connect(dst)
+    with copy:
+        live.backup(copy)
+    copy.close()
+    live.close()
+
+
+def cmd_export(args):
+    db = os.path.join(data_dir(), DB_NAME)
+    if not os.path.exists(db):
+        print(f"no database at {db}", file=sys.stderr)
+        return 1
+    root = media_root()
+    manifest = {
+        "tool": "daylapse-move",
+        "format": 1,
+        "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "source_root": root,
+        "source_data": data_dir(),
+        "with_frames": bool(args.with_frames),
+        "counts": counts(db),
+    }
+
+    with tempfile.TemporaryDirectory() as tmp:
+        snap = os.path.join(tmp, DB_NAME)
+        snapshot_db(db, snap)
+        manifest["db_bytes"] = os.path.getsize(snap)
+        manifest["db_integrity"] = sqlite3.connect(snap).execute("pragma integrity_check").fetchone()[0]
+        with open(os.path.join(tmp, "manifest.json"), "w") as fh:
+            json.dump(manifest, fh, indent=2)
+
+        with tarfile.open(args.archive, "w:gz") as tar:
+            tar.add(snap, arcname=DB_NAME)
+            tar.add(os.path.join(tmp, "manifest.json"), arcname="manifest.json")
+            for path in config_files():
+                if os.path.exists(path):
+                    tar.add(path, arcname=os.path.join("config", os.path.basename(path)))
+            for name in ("collages", "videos"):
+                path = os.path.join(root, name)
+                if os.path.isdir(path):
+                    tar.add(path, arcname=name)
+            if args.with_frames:
+                frames = os.path.join(root, "frames")
+                if os.path.isdir(frames):
+                    print("packing frames — this is the slow part")
+                    tar.add(frames, arcname="frames")
+            log = os.path.join(data_dir(), "focus.log")
+            if os.path.exists(log):
+                tar.add(log, arcname="focus.log")
+
+    size = os.path.getsize(args.archive)
+    print(f"wrote {args.archive} ({size / 1e6:.1f} MB)")
+    print("  " + ", ".join(f"{k} {v}" for k, v in manifest["counts"].items()))
+    if not args.with_frames:
+        print(f"  screens are not inside: copy {root}/frames separately, or export --with-frames")
+    return 0
+
+
+def cmd_info(args):
+    with tarfile.open(args.archive, "r:gz") as tar:
+        names = tar.getnames()
+        try:
+            manifest = json.load(tar.extractfile("manifest.json"))
+        except KeyError:
+            manifest = {}
+    print(f"{args.archive}: {len(names)} entries")
+    if manifest:
+        print(f"  made           {manifest.get('created')}")
+        print(f"  source root    {manifest.get('source_root')}")
+        print(f"  screens inside {'yes' if manifest.get('with_frames') else 'no'}")
+        print("  contents       " + ", ".join(f"{k} {v}" for k, v in manifest.get("counts", {}).items()))
+        print(f"  database       {manifest.get('db_bytes', 0) / 1e6:.1f} MB, {manifest.get('db_integrity')}")
+    else:
+        print("  no manifest: this archive was not made by daylapse-move")
+    return 0
+
+
+def rewrite_paths(db, old_root, new_root):
+    """Frames and notes carry absolute paths; a different home needs a new prefix."""
+    if not old_root or old_root == new_root:
+        return 0
+    con = sqlite3.connect(db)
+    changed = 0
+    with con:
+        changed += con.execute(
+            "update frames set path = ? || substr(path, ?) where path like ?",
+            (new_root, len(old_root) + 1, old_root + "/%"),
+        ).rowcount
+        changed += con.execute(
+            "update notes set frame_path = ? || substr(frame_path, ?) where frame_path like ?",
+            (new_root, len(old_root) + 1, old_root + "/%"),
+        ).rowcount
+    con.close()
+    return changed
+
+
+def cmd_import(args):
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(args.archive, "r:gz") as tar:
+            try:
+                manifest = json.load(tar.extractfile("manifest.json"))
+            except KeyError:
+                manifest = {}
+            try:
+                tar.extract("manifest.json", tmp, filter="data")
+            except TypeError:          # Python < 3.12
+                tar.extract("manifest.json", tmp)
+            for name in tar.getnames():
+                if name in (DB_NAME, "focus.log") or name.startswith(("frames/", "collages/")) \
+                        or name.startswith("config/"):
+                    try:
+                        tar.extract(name, tmp, filter="data")
+                    except TypeError:
+                        tar.extract(name, tmp)
+
+        root = args.root or media_root()
+        dest_db = os.path.join(data_dir(), DB_NAME)
+        os.makedirs(os.path.dirname(dest_db), exist_ok=True)
+
+        incoming = os.path.join(tmp, DB_NAME)
+        if not os.path.exists(incoming):
+            print("archive holds no database", file=sys.stderr)
+            return 1
+
+        if os.path.exists(dest_db) and not args.force:
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            keep = f"{dest_db}.before-import-{stamp}"
+            shutil.move(dest_db, keep)
+            print(f"existing database kept as {keep}")
+
+        shutil.move(incoming, dest_db)
+        for suffix in ("-wal", "-shm"):
+            if os.path.exists(dest_db + suffix):
+                os.remove(dest_db + suffix)
+
+        moved = rewrite_paths(dest_db, manifest.get("source_root"), root)
+        if moved:
+            print(f"rewrote {moved} paths: {manifest.get('source_root')} -> {root}")
+
+        # Screens: from the archive if it carries them, otherwise they must already
+        # be in place at the new root.
+        media = os.path.join(tmp, "frames")
+        if os.path.isdir(media):
+            target = os.path.join(root, "frames")
+            os.makedirs(target, exist_ok=True)
+            for day in os.listdir(media):
+                src_day = os.path.join(media, day)
+                dst_day = os.path.join(target, day)
+                if os.path.isdir(dst_day) and not args.force:
+                    print(f"  {day}: already present, left alone")
+                    continue
+                shutil.move(src_day, dst_day)
+            print(f"frames restored under {target}")
+        for name in ("collages", "videos"):
+            src = os.path.join(tmp, name)
+            if os.path.isdir(src):
+                dst = os.path.join(root, name)
+                os.makedirs(dst, exist_ok=True)
+                for entry in os.listdir(src):
+                    target = os.path.join(dst, entry)
+                    if os.path.exists(target) and not args.force:
+                        continue
+                    shutil.move(os.path.join(src, entry), target)
+
+        cfg_src = os.path.join(tmp, "config")
+        if os.path.isdir(cfg_src) and not args.no_config:
+            cfg_dst = home(".config", "daylapse")
+            os.makedirs(cfg_dst, exist_ok=True)
+            for name in os.listdir(cfg_src):
+                target = os.path.join(cfg_dst, name)
+                if os.path.exists(target) and not args.force:
+                    print(f"  config/{name}: already present, left alone")
+                    continue
+                shutil.copy2(os.path.join(cfg_src, name), target)
+            print(f"config in {cfg_dst}")
+
+        log_src = os.path.join(tmp, "focus.log")
+        log_dst = os.path.join(data_dir(), "focus.log")
+        if os.path.exists(log_src) and (args.force or not os.path.exists(log_dst)):
+            shutil.copy2(log_src, log_dst)
+
+    got = counts(dest_db)
+    print(f"database at {dest_db}")
+    print("  " + ", ".join(f"{k} {v}" for k, v in got.items()))
+    missing = 0
+    con = sqlite3.connect(dest_db)
+    for (path,) in con.execute("select path from frames limit 5000"):
+        if not os.path.exists(path):
+            missing += 1
+    con.close()
+    if missing:
+        print(f"  {missing} frame paths do not exist on disk yet — copy {root}/frames "
+              f"and re-run, or use --root to point at where they landed")
+    else:
+        print("  every sampled frame path resolves")
+    print("install the program itself from the repository: make && make install")
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="daylapse-move", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    ex = sub.add_parser("export", help="pack text, config and (optionally) screens")
+    ex.add_argument("archive")
+    ex.add_argument("--with-frames", action="store_true", help="include every screenshot")
+    ex.set_defaults(func=cmd_export)
+
+    inf = sub.add_parser("info", help="describe an archive")
+    inf.add_argument("archive")
+    inf.set_defaults(func=cmd_info)
+
+    im = sub.add_parser("import", help="unpack onto this machine")
+    im.add_argument("archive")
+    im.add_argument("--root", help="where the screens live (default: ~/Videos/daylapse)")
+    im.add_argument("--force", action="store_true", help="overwrite existing files")
+    im.add_argument("--no-config", action="store_true", help="leave ~/.config/daylapse alone")
+    im.set_defaults(func=cmd_import)
+
+    args = ap.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
