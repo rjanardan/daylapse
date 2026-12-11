@@ -1,0 +1,18 @@
+name: build
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: install Qt 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qt6-base-dev pkg-config g++
+      - name: shell syntax
+        run: bash -n bin/daylapse
+      - name: build the GUI
+        run: make && test -x build/daylapse-gui

@@ -61,6 +61,7 @@ make install         # ~/.local/bin, ~/.config/systemd/user, ~/.local/share/appl
 | `build/daylapse-focusd` | `~/.local/bin/daylapse-focusd` |
 | `systemd/daylapse.service` | `~/.config/systemd/user/daylapse.service` |
 | `systemd/daylapse-gui.service` | `~/.config/systemd/user/daylapse-gui.service` |
+| `ci/build.yml` | GitHub Actions definition; copy to `.github/workflows/` to activate |
 | `systemd/daylapse-focusd.service` | `~/.config/systemd/user/daylapse-focusd.service` |
 | `desktop/daylapse.desktop` | `~/.local/share/applications/daylapse.desktop` |
 | `kwin/daylapse-focus/` | `~/.local/share/kwin/scripts/daylapse-focus/` |
