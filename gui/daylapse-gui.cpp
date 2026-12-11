@@ -1671,6 +1671,10 @@ private:
 
         QSignalBlocker block(framesList_);
         framesList_->clear();
+        // A label that repeats says nothing new: show it once and leave the rows
+        // under it bare, so a run of the same window reads as one block and a
+        // change of window is the only thing that draws the eye.
+        QString lastShownLabel;
         for (const auto &fi : files) {
             const QString path = fi.absoluteFilePath();
             const QStringList meta = frameMeta_.value(path);
@@ -1693,10 +1697,14 @@ private:
             if (what.size() > 42)
                 what = what.left(39) + "…";
 
+            const bool repeat = (what == lastShownLabel);
+            lastShownLabel = what;
+
             // The pencil leads the row so it survives elision: an annotated
             // frame must be visible without widening the pane.
             auto *item = new QListWidgetItem(
-                QString("%1 %2  %3").arg(note.isEmpty() ? " " : "✎", pretty, what));
+                repeat ? QString("%1 %2").arg(note.isEmpty() ? " " : "✎", pretty)
+                       : QString("%1 %2  %3").arg(note.isEmpty() ? " " : "✎", pretty, what));
             item->setData(Qt::UserRole, path);
             item->setToolTip(QString("%1\n%2\n%3  ·  %4 KB")
                                  .arg(path, meta.value(0), meta.value(1))
