@@ -499,6 +499,7 @@ public:
     std::function<void(int, const QString &)> onSlotState;           // id, planned|done|missed
     std::function<void(int)> onSlotDelete;
     std::function<void(const QString &, qint64, qint64)> onSlotNew;
+    std::function<void(qint64, qint64)> onHover;                     // cell start/end, 0 when none
     std::function<void(int)> onScrollBy;                             // pixels
     std::function<void(int)> onZoom;                                 // +1 / -1
 
@@ -685,14 +686,28 @@ protected:
             p.drawRect(QRectF(ax, planY, qMax(4, xFor(b) - ax), kPlanH));
         }
 
-        // hover: outline the cell under the pointer so the target is obvious
-        if (hoverX_ >= 0 && !dragging_) {
-            const qint64 snap = snapped(hoverX_);
-            const int hx = xFor(snap);
-            const int hw = qMax(4, pxh_ * kSlotSecs / 3600);
-            p.setPen(QPen(accent, 1, Qt::DotLine));
-            p.setBrush(Qt::NoBrush);
+        // hover: the cell under the pointer, named. Forty cells in a lane need a
+        // label, not just a dotted outline.
+        if (hoverSnap_ >= 0 && !dragging_) {
+            const int hx = xFor(hoverSnap_);
+            const int hw = qMax(6, int(pxh_ * kSlotSecs / 3600));
+            p.setPen(QPen(accent, 1));
+            p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 48));
             p.drawRect(QRectF(hx, planY, hw, kPlanH));
+
+            const QString txt = QString("%1–%2")
+                                    .arg(QDateTime::fromSecsSinceEpoch(hoverSnap_).toString("HH:mm"),
+                                         QDateTime::fromSecsSinceEpoch(hoverSnap_ + kSlotSecs)
+                                             .toString("HH:mm"));
+            p.setFont(small);
+            const int tw = QFontMetrics(small).horizontalAdvance(txt) + 14;
+            const int cx = qBound(2, hx + hw / 2 - tw / 2, qMax(2, width() - tw - 2));
+            const QRectF chip(cx, planY - 23, tw, 19);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0, 185));
+            p.drawRoundedRect(chip, 4, 4);
+            p.setPen(QColor(Qt::white));
+            p.drawText(chip, Qt::AlignCenter, txt);
         }
     }
 
@@ -794,6 +809,26 @@ protected:
             update();
             return;
         }
+        // Which half hour is under the pointer? A lane of forty cells with no
+        // labels is impossible to aim at without an answer to that.
+        const int planY = kPadTop + kCapH + kGap;
+        const int y = int(e->position().y());
+        const SlotItem *hoverHit = slotAt(x);
+        const bool inLane = y >= planY && y < planY + kPlanH;
+        const qint64 hs = (inLane && !hoverHit) ? snapped(x) : -1;
+        if (hs != hoverSnap_) {
+            hoverSnap_ = hs;
+            update();                       // the chip only belongs over empty cells
+        }
+        // The toolbar readout follows both: a block reports its own span.
+        const qint64 rs = hoverHit ? hoverHit->start : (hs >= 0 ? hs : 0);
+        const qint64 re = hoverHit ? hoverHit->end : (hs >= 0 ? hs + kSlotSecs : 0);
+        if (rs != hoverReadStart_ || re != hoverReadEnd_) {
+            hoverReadStart_ = rs;
+            hoverReadEnd_ = re;
+            if (onHover)
+                onHover(rs, re);
+        }
         if (x == hoverX_)
             return;
         hoverX_ = x;
@@ -809,6 +844,10 @@ protected:
     void leaveEvent(QEvent *) override
     {
         hoverX_ = -1;
+        hoverSnap_ = -1;
+        hoverReadStart_ = hoverReadEnd_ = 0;
+        if (onHover)
+            onHover(0, 0);
         update();
     }
 
@@ -863,6 +902,9 @@ private:
     int pxh_ = 60;
     qint64 selected_ = 0;
     int hoverX_ = -1;
+    qint64 hoverSnap_ = -1;                  // empty cell under the pointer (draws the chip)
+    qint64 hoverReadStart_ = 0;              // what the toolbar readout is showing
+    qint64 hoverReadEnd_ = 0;
     bool dragging_ = false;
     int pressX_ = -1;
     QString dragDay_;
@@ -1053,6 +1095,10 @@ public:
         timelineTitle_ = new QLabel("Today", this);
         timelineTitle_->setStyleSheet("font-weight: 600;");
         ribbonBar->addWidget(timelineTitle_, 1);
+        hoverLabel_ = new QLabel(this);
+        hoverLabel_->setStyleSheet("color: palette(mid);");
+        hoverLabel_->setMinimumWidth(110);
+        ribbonBar->addWidget(hoverLabel_, 0);
         auto *todayBtn = new QPushButton("Today", this);
         auto *fitBtn = new QPushButton("Fit day", this);
         auto *outBtn = new QPushButton("−", this);
@@ -1087,6 +1133,16 @@ public:
         connect(inBtn, &QPushButton::clicked, this, [this] { zoomBy(+1); });
         connect(ribbonScroll_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
                 [this](int v) { dayHeader_->setOffset(v); });
+        ribbon_->onHover = [this](qint64 start, qint64 end) {
+            if (start <= 0) {
+                hoverLabel_->clear();
+                return;
+            }
+            hoverLabel_->setText(
+                QString("%1–%2")
+                    .arg(QDateTime::fromSecsSinceEpoch(start).toString("HH:mm"),
+                         QDateTime::fromSecsSinceEpoch(end).toString("HH:mm")));
+        };
         ribbon_->onSeek = [this](qint64 t) { seekTo(t); };
         ribbon_->onSlotClick = [this](const QString &day, qint64 s, qint64 e) {
             openSlotEditor(day, s, e, -1, QString());
@@ -2286,6 +2342,7 @@ private:
     QLabel *framesTitle_ = nullptr;
     QLabel *framesPath_ = nullptr;
     QLabel *timelineTitle_ = nullptr;
+    QLabel *hoverLabel_ = nullptr;
     QSpinBox *intervalSpin_ = nullptr;
     QPushButton *startBtn_ = nullptr;
     QPushButton *pauseBtn_ = nullptr;

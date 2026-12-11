@@ -188,6 +188,7 @@ The bottom strip carries two lanes on one time axis: what the screen did, and wh
      every vertical line is 30 minutes at 60 px per hour
 ```
 
+- **Hover shows the slot.** The half hour under the pointer is outlined, carries a small dark chip with its range (`12:00–12:30`), and the same range appears in the ribbon's toolbar, so a lane of forty cells can be aimed at without counting grid lines. Hovering an existing entry reports its own span instead.
 - **Scroll** with the wheel over the ribbon (one hour per notch), `Shift+wheel` for a day, or drag the scrollbar. Seven days back and seven forward are on the axis, so next week is reachable before it happens.
 - **Click an empty cell** to start an entry; **drag across cells** to cover a longer block. The field opens inside the cell you picked, showing the range as its placeholder.
 - **Enter** saves, **Esc** cancels, leaving the field saves. An entry with empty text deletes itself, and a click with no drag covers the half hour you clicked.
