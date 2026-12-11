@@ -179,7 +179,7 @@ Older archives may carry notes written before this: they still exist in the data
 
 ## The collage pane
 
-**Collage** in the folder row turns the list into the days you have collages for:
+**Collage** in the control row turns the list into the days you have collages for:
 
 ```
 Daily collage (5)
@@ -295,7 +295,8 @@ Measured on 1080p JPEG frames averaging 225 KB.
 ```
 ┌─ Capturing ──────────────── 60 s interval · newest just now ──── Interval [60 s] ┐
 │ [Start] [Pause] [Stop]                                                            │
-│ Frames: ~/Videos/daylapse/frames  [Frames folder] [Collage] [2026-12-11 ▾]         │
+│ [▶ Start] [⏸ Pause] [⏹ Stop] Capturing   60 s · 4 s ago   [Tasks (4)] [Frames] [Collage] [2026-12-11 ▾] [⏱ 60 s] │
+│ [📁]  when did I… course, document, site (Ctrl+F)                          [Search] │
 │ Search: [ when did I…                    ]              [Search]                  │
 ├───────────────────────┬──────────────────────────────────────────────────────────┤
 │ Frames today    All ✎ │ Preview                                                  │
@@ -318,7 +319,8 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, the age of the newest frame and the grabber in use.
 - **Transport row** — Start, Pause, Stop. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down. The frame count for the day lives in the frames header and the day selector.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
-- **Folder row** — the frames path, a small folder icon that opens that directory, **Tasks (N)** with the open count, **Frames** / **Collage** to switch the list pane, and a day selector for browsing earlier days.
+- **Control row** — one line carrying Start / Pause / Stop, the state word with the seconds since the last frame, **Tasks (N)** with the open count, **Frames** / **Collage** to switch the list pane, a day selector, and the capture interval. There are two rows of chrome above the panes, not three: the path lives in a tooltip so the transport, the list switches and the interval can share a line.
+- **Find row** — a folder icon that opens the frames directory (its tooltip is the full path) followed by the search box and **Search**.
 - **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
 - **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A run of the same title is written once, at the frame where it starts; the rows under it keep only their time, so a change of window is the only thing that draws the eye. Double-click a row to rewrite that text in place: Enter or clicking away saves, Esc cancels, an empty field restores the automatic title. A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; the preview's double-click opens the full image.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and label. It is the tallest thing in the window because the note box that used to sit under it is gone; double-click opens the full image.

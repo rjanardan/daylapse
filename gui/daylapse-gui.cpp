@@ -1007,12 +1007,31 @@ public:
         outer->setSpacing(10);
 
         // ---- status + controls -------------------------------------------------
-        auto *statusRow = new QHBoxLayout;
+        // ---- one control row ----------------------------------------------------
+        // Three rows of chrome used to sit above the panes: status, transport,
+        // folders. They carry eight controls between them, so they fit on one
+        // line if the state text is allowed to shrink and the path becomes an icon.
+        auto *controlRow = new QHBoxLayout;
+        controlRow->setSpacing(6);
+
+        startBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), "Start", this);
+        startBtn_->setToolTip("Start the capture service (Ctrl+Return)");
+        pauseBtn_ = new QPushButton(QIcon::fromTheme("media-playback-pause"), "Pause", this);
+        pauseBtn_->setToolTip("Pause capture, keeping the service (Ctrl+P)");
+        stopBtn_ = new QPushButton(QIcon::fromTheme("media-playback-stop"), "Stop", this);
+        stopBtn_->setToolTip("Stop the capture service");
+        for (QPushButton *b : {startBtn_, pauseBtn_, stopBtn_}) {
+            b->setFixedHeight(24);
+            controlRow->addWidget(b, 0);
+        }
+
         stateLabel_ = new QLabel(this);
         QFont f = stateLabel_->font();
-        f.setPointSizeF(f.pointSizeF() * 1.35);
         f.setBold(true);
         stateLabel_->setFont(f);
+        controlRow->addSpacing(4);
+        controlRow->addWidget(stateLabel_, 0);
+
         detailLabel_ = new QLabel(this);
         {
             QPalette pal = detailLabel_->palette();
@@ -1020,83 +1039,74 @@ public:
             c.setAlphaF(0.72);
             pal.setColor(QPalette::WindowText, c);
             detailLabel_->setPalette(pal);
+            // Long text elides rather than pushing the buttons off the row.
+            detailLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            detailLabel_->setMinimumWidth(150);
         }
-        auto *statusBox = new QVBoxLayout;
-        statusBox->setSpacing(2);
-        statusBox->addWidget(stateLabel_);
-        statusBox->addWidget(detailLabel_);
-        statusRow->addLayout(statusBox, 1);
+        controlRow->addWidget(detailLabel_, 1);
+
+        tasksBtn_ = new QPushButton(QIcon::fromTheme("view-task"), "Tasks", this);
+        tasksBtn_->setToolTip("Open tasks; any \"- [ ] text\" line in a note becomes one");
+        tasksBtn_->setFixedHeight(24);
+        controlRow->addWidget(tasksBtn_, 0);
+
+        framesBtn_ = new QPushButton("Frames", this);
+        framesBtn_->setCheckable(true);
+        framesBtn_->setChecked(true);
+        framesBtn_->setFixedHeight(24);
+        framesBtn_->setToolTip("Minute-by-minute frames of the selected day (the default)");
+        controlRow->addWidget(framesBtn_, 0);
+
+        collageBtn_ = new QPushButton(QIcon::fromTheme("image-x-generic"), "Collage", this);
+        collageBtn_->setCheckable(true);
+        collageBtn_->setFixedHeight(24);
+        collageBtn_->setToolTip("Daily collages with your summary of each day");
+        controlRow->addWidget(collageBtn_, 0);
+
+        dayCombo_ = new QComboBox(this);
+        dayCombo_->setToolTip("Day to view");
+        dayCombo_->setMinimumContentsLength(12);
+        dayCombo_->setFixedHeight(24);
+        controlRow->addWidget(dayCombo_, 0);
 
         intervalSpin_ = new QSpinBox(this);
         intervalSpin_->setRange(5, 3600);
         intervalSpin_->setSuffix(" s");
         intervalSpin_->setToolTip("Seconds between screenshots");
         intervalSpin_->setValue(configInt("interval", 60));
-        intervalSpin_->setFixedWidth(96);
-        auto *intervalBox = new QHBoxLayout;
-        intervalBox->setSpacing(6);
-        auto *intervalCap = new QLabel("Interval", this);
-        intervalBox->addWidget(intervalCap, 0, Qt::AlignVCenter);
-        intervalBox->addWidget(intervalSpin_, 0, Qt::AlignVCenter);
-        statusRow->addLayout(intervalBox);
-        outer->addLayout(statusRow);
+        intervalSpin_->setFixedWidth(74);
+        intervalSpin_->setFixedHeight(24);
+        // A clock glyph instead of the word "Interval": the row needs every pixel it
+        // can get, and the tooltip carries the meaning.
+        auto *intervalIcon = new QLabel(this);
+        intervalIcon->setPixmap(QIcon::fromTheme("clock").pixmap(16));
+        intervalIcon->setToolTip("Seconds between screenshots");
+        controlRow->addWidget(intervalIcon, 0, Qt::AlignVCenter);
+        controlRow->addWidget(intervalSpin_, 0, Qt::AlignVCenter);
+        outer->addLayout(controlRow);
 
-        // ---- transport ---------------------------------------------------------
-        auto *buttonRow = new QHBoxLayout;
-        startBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), "Start", this);
-        pauseBtn_ = new QPushButton(QIcon::fromTheme("media-playback-pause"), "Pause", this);
-        stopBtn_ = new QPushButton(QIcon::fromTheme("media-playback-stop"), "Stop", this);
-        buttonRow->addWidget(startBtn_);
-        buttonRow->addWidget(pauseBtn_);
-        buttonRow->addWidget(stopBtn_);
-        buttonRow->addStretch(1);
-        outer->addLayout(buttonRow);
-
-        // ---- folders and build -------------------------------------------------
-        auto *folderRow = new QHBoxLayout;
-        framesPath_ = new QLabel(framesDir(), this);
-        framesPath_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        framesPath_->setToolTip(framesDir());
-        auto *openFolder = new QPushButton(QIcon::fromTheme("folder-open"), QString(), this);
-        openFolder->setToolTip("Open the frames folder");
-        openFolder->setFlat(true);
-        openFolder->setFixedWidth(30);
-        tasksBtn_ = new QPushButton(QIcon::fromTheme("view-task"), "Tasks", this);
-        tasksBtn_->setToolTip("Open tasks; any \"- [ ] text\" line in a note becomes one");
-        dayCombo_ = new QComboBox(this);
-        dayCombo_->setToolTip("Day to view");
-        dayCombo_->setMinimumContentsLength(22);
-        // Two panes on the same strip: the frames of one day, or the day collages.
-        framesBtn_ = new QPushButton("Frames", this);
-        framesBtn_->setCheckable(true);
-        framesBtn_->setChecked(true);
-        framesBtn_->setToolTip("Minute-by-minute frames of the selected day (the default)");
-        collageBtn_ = new QPushButton(QIcon::fromTheme("image-x-generic"), "Collage", this);
-        collageBtn_->setCheckable(true);
-        collageBtn_->setToolTip("Daily collages with your summary of each day");
-        folderRow->addWidget(new QLabel("Frames:", this));
-        folderRow->addWidget(framesPath_, 0);
-        folderRow->addWidget(openFolder);      // the icon belongs against the path
-        folderRow->addStretch(1);
-        folderRow->addWidget(tasksBtn_, 0);
-        folderRow->addWidget(framesBtn_, 0);
-        folderRow->addWidget(collageBtn_, 0);
-        folderRow->addWidget(dayCombo_, 0);
-        outer->addLayout(folderRow);
-
-        // ---- search ------------------------------------------------------------
-        // One question drives the archive: "when did I…". The query runs against
-        // the OCR text index (daylapse-index), and the answer is a list of
-        // sittings — a time span, a duration and a frame count — not a pile of
-        // individual screenshots.
+        // ---- find row ------------------------------------------------------------
+        // The path is gone: the folder icon stands in for it and carries the path in
+        // its tooltip. That left room to align the search box with the icon.
         auto *searchRow = new QHBoxLayout;
+        searchRow->setSpacing(6);
+        folderBtn_ = new QPushButton(QIcon::fromTheme("folder-open"), QString(), this);
+        folderBtn_->setToolTip(framesDir());
+        folderBtn_->setFlat(true);
+        folderBtn_->setFixedWidth(30);
+        folderBtn_->setFixedHeight(24);
+        searchRow->addWidget(folderBtn_, 0, Qt::AlignVCenter);
+
         searchEdit_ = new QLineEdit(this);
         searchEdit_->setPlaceholderText("when did I…   course, document, site (Ctrl+F)");
         searchEdit_->setClearButtonEnabled(false);
+        searchEdit_->setFixedHeight(24);
         searchBtn_ = new QPushButton(QIcon::fromTheme("edit-find"), "Search", this);
         searchBtn_->setEnabled(false);
+        searchBtn_->setFixedHeight(24);
         clearBtn_ = new QPushButton("Back to day", this);
         clearBtn_->setVisible(false);
+        clearBtn_->setFixedHeight(24);
         searchHint_ = new QLabel(this);
         {
             QPalette pal = searchHint_->palette();
@@ -1105,7 +1115,6 @@ public:
             pal.setColor(QPalette::WindowText, c);
             searchHint_->setPalette(pal);
         }
-        searchRow->addWidget(new QLabel("Search:", this));
         searchRow->addWidget(searchEdit_, 1);
         searchRow->addWidget(searchBtn_);
         searchRow->addWidget(clearBtn_);
@@ -1394,7 +1403,7 @@ public:
             }
         });
         connect(framesBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Frames); });
-        connect(openFolder, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
+        connect(folderBtn_, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
@@ -1877,15 +1886,24 @@ private:
         case State::Paused:  stateText = "Paused";    colour = "#f6ac28"; break;
         default:             stateText = "Stopped";   colour = QString();  break;
         }
-        stateLabel_->setText(stateText);
+        // A missing unit belongs with the state word, not as a third token that the
+        // one-line detail has to elide.
+        stateLabel_->setText(s.serviceKnown ? stateText : stateText + QString::fromUtf8(" · no unit"));
         stateLabel_->setStyleSheet(colour.isEmpty() ? "" : "color: " + colour + ";");
 
+        // One line has to hold transport, state and the controls, so the detail is
+        // written as short tokens; the long form lives in the tooltip.
         QStringList bits;
-        bits << QString("%1 s interval").arg(intervalSpin_->value());
+        bits << QString("%1 s").arg(intervalSpin_->value());
         if (!s.newestAgo.isEmpty()) bits << s.newestAgo;
-        bits << "grabber " + configValue("grabber", "auto");
-        if (!s.serviceKnown) bits << "service unit missing";
+        // The grabber and the unit state are configuration, not a live reading: the
+        // tooltip carries them so the one line stays legible at this width.
         detailLabel_->setText(bits.join("  ·  "));
+        detailLabel_->setToolTip(QString("%1 s interval\nnewest frame: %2\ngrabber: %3%4")
+                                     .arg(intervalSpin_->value())
+                                     .arg(s.newestAgo.isEmpty() ? "none yet" : s.newestAgo)
+                                     .arg(configValue("grabber", "auto"))
+                                     .arg(s.serviceKnown ? QString() : "\nsystemd unit not found"));
 
         startBtn_->setEnabled(s.state != State::Running);
         startBtn_->setText(s.state == State::Paused ? "Resume" : "Start");
@@ -2796,7 +2814,6 @@ private:
     QLabel *stateLabel_ = nullptr;
     QLabel *detailLabel_ = nullptr;
     QLabel *framesTitle_ = nullptr;
-    QLabel *framesPath_ = nullptr;
     QLabel *timelineTitle_ = nullptr;
     QLabel *hoverLabel_ = nullptr;
     QSpinBox *intervalSpin_ = nullptr;
@@ -2826,6 +2843,7 @@ private:
     QPushButton *tasksBtn_ = nullptr;
     QPushButton *collageBtn_ = nullptr;
     QPushButton *framesBtn_ = nullptr;
+    QPushButton *folderBtn_ = nullptr;
     Pane pane_ = Pane::Frames;
     QHash<QString, QString> collageSummary_;   // day -> hand-written summary
     int collageCount_ = -1;
