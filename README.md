@@ -60,6 +60,7 @@ make install         # ~/.local/bin, ~/.config/systemd/user, ~/.local/share/appl
 | `build/daylapse-gui` | `~/.local/bin/daylapse-gui` |
 | `build/daylapse-focusd` | `~/.local/bin/daylapse-focusd` |
 | `systemd/daylapse.service` | `~/.config/systemd/user/daylapse.service` |
+| `systemd/daylapse-gui.service` | `~/.config/systemd/user/daylapse-gui.service` |
 | `systemd/daylapse-focusd.service` | `~/.config/systemd/user/daylapse-focusd.service` |
 | `desktop/daylapse.desktop` | `~/.local/share/applications/daylapse.desktop` |
 | `kwin/daylapse-focus/` | `~/.local/share/kwin/scripts/daylapse-focus/` |
@@ -68,7 +69,7 @@ Then enable the capture service:
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user enable --now daylapse.service
+systemctl --user enable --now daylapse.service daylapse-gui.service
 daylapse status
 ```
 
@@ -316,6 +317,8 @@ daylapse-gui --zoom=fit|60                        # whole day, or 60 px per hour
 daylapse-gui --slot-state "13:05 done"            # same action as the right-click menu
 daylapse-gui --hidden                          # start minimised to the tray
 ```
+
+The panel is a user unit of its own (`daylapse-gui.service`), enabled into `graphical-session.target`: it starts with the graphical session, restarts within five seconds if it dies, and does not depend on anything else you happen to have running. Starting it from a shell still works, and a second launch hands its request to the unit's instance over the socket and exits.
 
 Only one instance runs. A second launch hands its request to the running copy over a local socket, so clicking the launcher brings the window forward instead of starting a duplicate. The GUI costs about 73 MB resident and 0.17 percent of one core while polling once every three seconds.
 

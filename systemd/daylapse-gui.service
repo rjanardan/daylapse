@@ -1,0 +1,24 @@
+[Unit]
+Description=daylapse panel and tray icon
+Documentation=https://github.com/rjanardan/daylapse
+# A GUI belongs to the graphical session, not to the login session: the target
+# guarantees WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS exist before Qt starts.
+PartOf=graphical-session.target
+After=graphical-session.target
+# The panel drives the capture unit through systemctl, so no ordering is needed,
+# but starting after it means the first refresh finds frames on disk.
+Wants=daylapse.service
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/daylapse-gui
+# A second launch hands its request to this instance over its socket and exits 0,
+# so a normal exit is success, not a failure to restart.
+Restart=on-failure
+RestartSec=5
+# Starting before the compositor is ready is the one failure worth retrying slowly.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Install]
+WantedBy=graphical-session.target

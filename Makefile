@@ -32,12 +32,14 @@ install: all
 	install -m 0755 build/daylapse-focusd $(BINDIR)/daylapse-focusd
 	install -m 0644 desktop/daylapse.desktop $(APPDIR)/daylapse.desktop
 	install -m 0644 systemd/daylapse.service $(UNITDIR)/daylapse.service
+	install -m 0644 systemd/daylapse-gui.service $(UNITDIR)/daylapse-gui.service
 	install -m 0644 systemd/daylapse-focusd.service $(UNITDIR)/daylapse-focusd.service
 	install -m 0644 kwin/daylapse-focus/metadata.json $(KWINDIR)/daylapse-focus/metadata.json
 	install -m 0644 kwin/daylapse-focus/contents/code/main.js $(KWINDIR)/daylapse-focus/contents/code/main.js
 	@echo
-	@echo "installed. enable capture at login with:"
-	@echo "  systemctl --user daemon-reload && systemctl --user enable --now daylapse.service"
+	@echo "installed. enable capture and the panel at login with:"
+	@echo "  systemctl --user daemon-reload"
+	@echo "  systemctl --user enable --now daylapse.service daylapse-gui.service"
 	@echo "optional window titles (KDE Plasma):"
 	@echo "  make enable-kwin-script"
 
@@ -50,7 +52,7 @@ enable-kwin-script:
 uninstall:
 	rm -f $(BINDIR)/daylapse $(BINDIR)/daylapse-gui $(BINDIR)/daylapse-index $(BINDIR)/daylapse-focusd
 	rm -f $(APPDIR)/daylapse.desktop
-	rm -f $(UNITDIR)/daylapse.service $(UNITDIR)/daylapse-focusd.service
+	rm -f $(UNITDIR)/daylapse.service $(UNITDIR)/daylapse-gui.service $(UNITDIR)/daylapse-focusd.service
 	rm -rf $(KWINDIR)/daylapse-focus
 
 clean:
