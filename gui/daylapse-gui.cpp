@@ -1126,7 +1126,8 @@ public:
 
         auto *framesBox = new QWidget(this);
         auto *framesLay = new QVBoxLayout(framesBox);
-        framesLay->setContentsMargins(0, 0, 0, 0);
+        // Clear of the splitter on the right: rows used to run into its edge.
+        framesLay->setContentsMargins(0, 0, 10, 0);
         framesTitle_ = new QLabel("Frames today", this);
         framesTitle_->setStyleSheet("font-weight: 600;");
         filterAll_ = new QPushButton("All", this);
@@ -1169,7 +1170,10 @@ public:
         // The frames column is a fixed width on purpose: it was jumping when the
         // filter changed the header text, and a column that moves under the
         // pointer is worse than one that cannot be dragged.
-        framesBox->setFixedWidth(360);
+        // 470 rather than 360: the inline note field carries the annotation, and at
+        // 360 px a sentence was cut after a few words. The preview gives up the
+        // difference, which it can afford at this window height.
+        framesBox->setFixedWidth(470);
         split->addWidget(framesBox);
 
         auto *previewBox = new QWidget(this);
