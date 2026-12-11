@@ -140,6 +140,9 @@ def db(create: bool = True) -> sqlite3.Connection:
         cols = {r[1] for r in con.execute("PRAGMA table_info(frames)")}
         if "label" not in cols:
             con.execute("ALTER TABLE frames ADD COLUMN label TEXT NOT NULL DEFAULT ''")
+        con.execute(
+            "UPDATE notes SET frame_path = 'day:' || day WHERE kind = 'day' AND frame_path = ''"
+        )
         scols = {r[1] for r in con.execute("PRAGMA table_info(slots)")}
         if "state" not in scols:
             con.execute("ALTER TABLE slots ADD COLUMN state TEXT NOT NULL DEFAULT 'planned'")
@@ -648,15 +651,18 @@ def _anchor(con, frame: str | None, day: str | None, at: int | None):
         epoch = at or frame_epoch(frame)
         return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d"), epoch, "frame", frame
     if at:
-        return datetime.fromtimestamp(at).strftime("%Y-%m-%d"), at, "day", ""
+        d = datetime.fromtimestamp(at).strftime("%Y-%m-%d")
+        return d, at, "day", f"day:{d}"
     if day:
         epoch = int(datetime.strptime(day, "%Y-%m-%d").timestamp())
-        return day, epoch, "day", ""
+        # A day note is keyed by its own day: notes are UNIQUE(frame_path, kind),
+        # so a shared empty frame_path made each day overwrite the last one.
+        return day, epoch, "day", f"day:{day}"
     row = con.execute("SELECT day, epoch, path FROM frames ORDER BY epoch DESC LIMIT 1").fetchone()
     if row:
-        return row["day"], row["epoch"], "day", ""
+        return row["day"], row["epoch"], "day", f"day:{row['day']}"
     today = datetime.now().strftime("%Y-%m-%d")
-    return today, int(datetime.now().timestamp()), "day", ""
+    return today, int(datetime.now().timestamp()), "day", f"day:{today}"
 
 
 def cmd_note(args) -> int:
@@ -704,7 +710,7 @@ def cmd_note(args) -> int:
     )
     added = sync_todos(con, text, day, epoch, frame)
     con.commit()
-    where = os.path.basename(frame) if frame else f"day {day}"
+    where = f"day {day}" if kind == "day" else os.path.basename(frame)
     print(f"note saved for {where}" + (f", {added} new task(s)" if added else ""))
     return 0
 

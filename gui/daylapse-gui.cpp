@@ -83,6 +83,12 @@ QString dataDir()
 // systemctl from a shell shows up as a plain gap.
 QString eventsLog() { return dataDir() + "/events.log"; }
 
+// Collages live beside the frames, one PNG per day.
+QString collagesDir()
+{
+    return QFileInfo(framesDir()).dir().path() + "/collages";
+}
+
 void logEvent(const QString &what)
 {
     QDir().mkpath(dataDir());
@@ -349,8 +355,10 @@ protected:
         p.drawImage(at, shown);
 
         p.setPen(palette().color(QPalette::WindowText));
-        p.drawText(QRect(0, height() - captionH, width(), captionH),
-                   Qt::AlignCenter, caption_);
+        // A day summary can be a paragraph; the caption stays one line and elides.
+        const QRect cap(6, height() - captionH, width() - 12, captionH);
+        p.drawText(cap, Qt::AlignCenter,
+                   QFontMetrics(font()).elidedText(caption_, Qt::ElideRight, cap.width()));
     }
 
     void mouseDoubleClickEvent(QMouseEvent *) override
@@ -928,6 +936,8 @@ private:
 class MainWindow : public QMainWindow
 {
 public:
+    enum class Pane { Frames, Collages };
+
     MainWindow()
     {
         setWindowTitle("daylapse");
@@ -990,18 +1000,29 @@ public:
         framesPath_ = new QLabel(framesDir(), this);
         framesPath_->setTextInteractionFlags(Qt::TextSelectableByMouse);
         framesPath_->setToolTip(framesDir());
-        auto *openFrames = new QPushButton(QIcon::fromTheme("folder-open"), "Frames folder", this);
+        auto *openFolder = new QPushButton(QIcon::fromTheme("folder-open"), QString(), this);
+        openFolder->setToolTip("Open the frames folder");
+        openFolder->setFlat(true);
+        openFolder->setFixedWidth(30);
         tasksBtn_ = new QPushButton(QIcon::fromTheme("view-task"), "Tasks", this);
         tasksBtn_->setToolTip("Open tasks; any \"- [ ] text\" line in a note becomes one");
         dayCombo_ = new QComboBox(this);
         dayCombo_->setToolTip("Day to view");
         dayCombo_->setMinimumContentsLength(22);
-        folderRow->addWidget(new QLabel("Frames:", this));
-        folderRow->addWidget(framesPath_, 1);
-        folderRow->addWidget(openFrames);
-        folderRow->addWidget(tasksBtn_, 0);
+        // Two panes on the same strip: the frames of one day, or the day collages.
+        framesBtn_ = new QPushButton("Frames", this);
+        framesBtn_->setCheckable(true);
+        framesBtn_->setChecked(true);
+        framesBtn_->setToolTip("Minute-by-minute frames of the selected day (the default)");
         collageBtn_ = new QPushButton(QIcon::fromTheme("image-x-generic"), "Collage", this);
-        collageBtn_->setToolTip("Nine distinctive frames of this day in one image, to annotate as a summary");
+        collageBtn_->setCheckable(true);
+        collageBtn_->setToolTip("Daily collages with your summary of each day");
+        folderRow->addWidget(new QLabel("Frames:", this));
+        folderRow->addWidget(framesPath_, 0);
+        folderRow->addWidget(openFolder);      // the icon belongs against the path
+        folderRow->addStretch(1);
+        folderRow->addWidget(tasksBtn_, 0);
+        folderRow->addWidget(framesBtn_, 0);
         folderRow->addWidget(collageBtn_, 0);
         folderRow->addWidget(dayCombo_, 0);
         outer->addLayout(folderRow);
@@ -1076,6 +1097,9 @@ public:
         framesList_->setToolTip("Up and down arrows walk through the day; "
                                 "double-click opens the file");
         framesLay->addWidget(framesList_, 1);
+        // A collage is an artifact that goes stale when the day fills up; rebuilding
+        // belongs on the row, not on a separate button nobody would find.
+        framesList_->setContextMenuPolicy(Qt::CustomContextMenu);
         // The frames column is a fixed width on purpose: it was jumping when the
         // filter changed the header text, and a column that moves under the
         // pointer is worse than one that cannot be dragged.
@@ -1224,6 +1248,9 @@ public:
                         if (auto *it = framesList_->currentItem())
                             startLabelEdit(it);
                     }
+                    else if (cmd.startsWith("pane\t")) {
+                        openPane(cmd.mid(QString("pane\t").size()).trimmed());
+                    }
                     else if (cmd.startsWith("zoom\t")) {
                         openZoom(cmd.mid(QString("zoom\t").size()).trimmed());
                     }
@@ -1258,8 +1285,35 @@ public:
         connect(actFrames_, &QAction::triggered, this, [this] { openPath(framesDir()); });
         connect(actTasks_, &QAction::triggered, this, [this] { showTasks(); });
         connect(tasksBtn_, &QPushButton::clicked, this, [this] { showTasks(); });
-        connect(collageBtn_, &QPushButton::clicked, this, [this] { showCollage(); });
-        connect(openFrames, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
+        connect(collageBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Collages); });
+        connect(framesList_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) {
+            if (pane_ != Pane::Collages)
+                return;
+            auto *it = framesList_->itemAt(p);
+            if (!it)
+                return;
+            const QString day = it->data(Qt::UserRole + 1).toString();
+            QMenu menu(this);
+            auto *rebuild = menu.addAction("Rebuild this collage");
+            auto *open = menu.addAction("Open the image");
+            auto *clear = menu.addAction("Clear the day summary");
+            clear->setEnabled(!collageSummary_.value(day).isEmpty());
+            QAction *chosen = menu.exec(framesList_->viewport()->mapToGlobal(p));
+            if (chosen == rebuild) {
+                statusBar()->showMessage(QString("rebuilding %1…").arg(day));
+                run(QString("daylapse collage %1").arg(day), 60000);
+                collageCount_ = -1;
+                refreshCollages();
+            } else if (chosen == open) {
+                openPath(it->data(Qt::UserRole).toString());
+            } else if (chosen == clear) {
+                run(QString("daylapse note --day %1 --text \"\"").arg(day), 6000);
+                collageDbMtime_ = QDateTime();
+                refreshCollages();
+            }
+        });
+        connect(framesBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Frames); });
+        connect(openFolder, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
@@ -1362,6 +1416,14 @@ public:
 
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
     void openSlotState(const QString &spec) { setSlotStateAt(spec); }
+
+    void openPane(const QString &which)
+    {
+        if (which.compare("collage", Qt::CaseInsensitive) == 0)
+            setPane(Pane::Collages);
+        else
+            setPane(Pane::Frames);
+    }
 
     void renameCurrent(const QString &text)
     {
@@ -1557,6 +1619,8 @@ private:
         const QJsonObject root = doc.object();
         const QJsonArray sessions = root.value("sessions").toArray();
 
+        if (pane_ != Pane::Frames)
+            setPane(Pane::Frames);
         searchMode_ = true;
         searchQuery_ = q;
         followTail_ = false;
@@ -1625,6 +1689,8 @@ private:
 
     void clearSearch()
     {
+        if (pane_ != Pane::Frames)
+            setPane(Pane::Frames);
         searchMode_ = false;
         searchQuery_.clear();
         clearBtn_->setVisible(false);
@@ -1734,7 +1800,18 @@ private:
                               .arg(word).arg(intervalSpin_->value()).arg(s.framesToday));
         actShow_->setText(isVisible() ? "Hide window" : "Show window");
 
-        refreshFrames();
+        if (pane_ == Pane::Collages) {
+            QDir d(collagesDir());
+            const int have = d.entryList({"*.png"}, QDir::Files).size();
+            const QDateTime db = QFileInfo(dataDir() + "/daylapse.db").lastModified();
+            if (have != collageCount_ || db != collageDbMtime_) {
+                collageCount_ = have;
+                collageDbMtime_ = db;
+                refreshCollages();
+            }
+        } else {
+            refreshFrames();
+        }
         refreshDays();
         refreshTimeline();
     }
@@ -1764,7 +1841,89 @@ private:
         tasksBtn_->setText(openTasks_ > 0 ? QString("Tasks (%1)").arg(openTasks_) : QString("Tasks"));
     }
 
-    void applyFilter() { refreshFrames(true); }
+    void applyFilter()
+    {
+        if (pane_ == Pane::Frames)
+            refreshFrames(true);
+    }
+
+    // Frames and collages share the list pane. Switching keeps one selection model
+    // rather than two widgets that have to agree about scroll position.
+    void setPane(Pane p)
+    {
+        if (p == Pane::Collages && pane_ != Pane::Collages) {
+            // Entering the collage pane builds the viewed day's collage if it is
+            // missing, so the button always lands on something to look at.
+            const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
+            if (!QFileInfo::exists(collagesDir() + "/" + day + ".png")) {
+                statusBar()->showMessage(QString("building the collage for %1…").arg(day));
+                QCoreApplication::processEvents();
+                run(QString("daylapse collage %1").arg(day), 60000);
+            }
+        }
+        pane_ = p;
+        if (searchMode_) {
+            searchMode_ = false;
+            clearBtn_->setVisible(false);
+            searchHint_->clear();
+            searchEdit_->clear();
+        }
+        framesBtn_->setChecked(p == Pane::Frames);
+        collageBtn_->setChecked(p == Pane::Collages);
+        filterAll_->setVisible(p == Pane::Frames);
+        filterNotes_->setVisible(p == Pane::Frames);
+        dayCombo_->setVisible(p == Pane::Frames);
+        framesList_->setUniformItemSizes(true);
+        framesList_->setWordWrap(false);
+        refreshList();
+    }
+
+    void refreshList()
+    {
+        if (pane_ == Pane::Collages)
+            refreshCollages();
+        else
+            refreshFrames(true);
+    }
+
+    void refreshCollages()
+    {
+        QDir dir(collagesDir());
+        const auto files = dir.entryInfoList({"*.png"}, QDir::Files, QDir::Name | QDir::Reversed);
+
+        collageSummary_.clear();
+        const QString json = run("daylapse-index notes --json", 6000);
+        for (const QJsonValue &v : QJsonDocument::fromJson(json.toUtf8()).array()) {
+            const QJsonObject o = v.toObject();
+            if (o.value("kind").toString() == "day")
+                collageSummary_.insert(o.value("day").toString(), o.value("text").toString());
+        }
+
+        collageCount_ = files.size();
+        framesTitle_->setText(QString("Daily collage (%1)").arg(files.size()));
+        const QString keep = currentFramePath();
+        QSignalBlocker block(framesList_);
+        framesList_->clear();
+        for (const auto &fi : files) {
+            const QString day = fi.completeBaseName();
+            const QString summary = collageSummary_.value(day).simplified();
+            const QString shown = summary.isEmpty()
+                                      ? QString()
+                                      : "  " + QFontMetrics(framesList_->font())
+                                                    .elidedText(summary, Qt::ElideRight, 230);
+            auto *item = new QListWidgetItem(QString("%1%2").arg(day, shown));
+            item->setData(Qt::UserRole, fi.absoluteFilePath());
+            item->setData(Qt::UserRole + 1, day);
+            item->setToolTip(summary.isEmpty() ? "double-click to write the day summary"
+                                               : summary);
+            framesList_->addItem(item);
+            if (fi.absoluteFilePath() == keep)
+                framesList_->setCurrentItem(item);
+        }
+        if (!files.isEmpty() && framesList_->currentRow() < 0)
+            framesList_->setCurrentRow(0);
+        showPreview(framesList_->currentItem());
+    }
 
     void refreshFrames(bool force = false)
     {
@@ -1877,6 +2036,16 @@ private:
         const QString path = item->data(Qt::UserRole).toString();
         if (path.isEmpty())
             return;   // a search row for a day note has no frame of its own
+        if (pane_ == Pane::Collages) {
+            const QString day = item->data(Qt::UserRole + 1).toString();
+            const QString summary = collageSummary_.value(day).simplified();
+            preview_->setFrame(path, QString("%1   ·   %2")
+                                         .arg(day,
+                                              summary.isEmpty()
+                                                  ? "no summary yet — double-click the row to write one"
+                                                  : summary));
+            return;
+        }
         const QString stamp = QDateTime::fromSecsSinceEpoch(frameEpoch(path)).toString("HH:mm");
         const int idx = framesList_->row(item) + 1;
         const QString what = frameMeta_.value(path).value(0);
@@ -1898,6 +2067,8 @@ private:
         const QString path = item->data(Qt::UserRole).toString();
         if (path.isEmpty())
             return;
+        labelIsCollage_ = (pane_ == Pane::Collages);
+        labelDay_ = labelIsCollage_ ? item->data(Qt::UserRole + 1).toString() : QString();
         if (!labelEdit_) {
             labelEdit_ = new QLineEdit(framesList_->viewport());
             labelEdit_->installEventFilter(this);
@@ -1908,12 +2079,17 @@ private:
             labelEdit_->hide();
         }
         labelPath_ = path;
-        labelEdit_->setText(frameMeta_.value(path).value(0));
-        labelEdit_->setPlaceholderText("what was this?  empty restores the automatic title");
+        if (labelIsCollage_) {
+            labelEdit_->setText(collageSummary_.value(labelDay_));
+            labelEdit_->setPlaceholderText("what was this day?  empty clears the summary");
+        } else {
+            labelEdit_->setText(frameMeta_.value(path).value(0));
+            labelEdit_->setPlaceholderText("what was this?  empty restores the automatic title");
+        }
 
         const QRect r = framesList_->visualItemRect(item);
         const int timeW = QFontMetrics(framesList_->font())
-                              .horizontalAdvance("00:00  ") + 6;
+                              .horizontalAdvance(labelIsCollage_ ? "0000-00-00  " : "00:00  ") + 6;
         labelEdit_->setGeometry(r.left() + timeW, r.top() + 1,
                                 qMax(80, r.width() - timeW - 6), r.height() - 2);
         labelEdit_->show();
@@ -1929,18 +2105,32 @@ private:
             return;
         const QString text = labelEdit_->text().trimmed();
         const QString path = labelPath_;
+        const bool asSummary = labelIsCollage_;
+        const QString day = labelDay_;
         labelEdit_->hide();
-        if (path.isEmpty())
-            return;
-        QString quoted = path;
-        quoted.replace("'", "'\\''");
         QString arg = text;
         arg.replace("\"", "\\\"");
-        const QString out = run(QString("daylapse-index label --frame '%1' --text \"%2\"")
-                                    .arg(quoted, arg), 6000);
+        QString cmd;
+        if (asSummary && text.isEmpty()) {
+            // Clearing used to delete the day note, which is a silent data loss in
+            // a field people empty by reflex. Clearing is an explicit menu action.
+            statusBar()->showMessage("empty keeps the summary — right-click the row to clear it", 4000);
+            return;
+        }
+        if (asSummary) {
+            // The day's summary is the day note: one place, already exported.
+            cmd = QString("daylapse note --day %1 --text \"%2\"").arg(day, arg);
+        } else {
+            if (path.isEmpty())
+                return;
+            QString quoted = path;
+            quoted.replace("'", "'\\''");
+            cmd = QString("daylapse-index label --frame '%1' --text \"%2\"").arg(quoted, arg);
+        }
+        const QString out = run(cmd, 6000);
         statusBar()->showMessage(out.section('\n', 0, 0), 4000);
         metaDay_.clear();                 // the label lives in the meta payload
-        refreshFrames(true);
+        refreshList();
     }
 
     // The planner editor: one line, anchored over the block it will fill.
@@ -2419,6 +2609,13 @@ private:
     QPushButton *filterNotes_ = nullptr;
     QPushButton *tasksBtn_ = nullptr;
     QPushButton *collageBtn_ = nullptr;
+    QPushButton *framesBtn_ = nullptr;
+    Pane pane_ = Pane::Frames;
+    QHash<QString, QString> collageSummary_;   // day -> hand-written summary
+    int collageCount_ = -1;
+    QDateTime collageDbMtime_;
+    QString labelDay_;                         // set when renaming a collage row
+    bool labelIsCollage_ = false;
     QHash<QString, QStringList> frameMeta_;   // path -> label, url, note, changed
     QString metaDay_;                         // which day frameMeta_ describes
     int filterMode_ = 0;                      // 0 = all frames, 1 = annotated only
@@ -2464,6 +2661,7 @@ int main(int argc, char **argv)
     QString noteText;
     QString slotSpec;
     QString slotStateSpec;
+    QString paneSpec;
     QString zoomSpec;
     QString labelSpec;
     bool labelEditOnly = false;
@@ -2488,6 +2686,10 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--pane=")) {
+            paneSpec = a.mid(QString("--pane=").size());
+        } else if (a == "--pane" && i + 1 < argc) {
+            paneSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--slot-state=")) {
             slotStateSpec = a.mid(QString("--slot-state=").size());
         } else if (a == "--slot-state" && i + 1 < argc) {
@@ -2540,6 +2742,8 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!paneSpec.isEmpty()) {
+                probe.write(QString("pane\t" + paneSpec).toUtf8());
             } else if (!slotStateSpec.isEmpty()) {
                 probe.write(QString("slot-state\t" + slotStateSpec).toUtf8());
             } else if (!slotSpec.isEmpty()) {
@@ -2606,6 +2810,8 @@ int main(int argc, char **argv)
         w.openSlot(slotSpec);
     else if (!slotStateSpec.isEmpty())
         w.openSlotState(slotStateSpec);
+    else if (!paneSpec.isEmpty())
+        w.openPane(paneSpec);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())

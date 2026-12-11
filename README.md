@@ -113,6 +113,7 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse slot add "09:00-10:00 text"` | a planner entry for a block of time |
 | `daylapse slot ls [--day D]`, `done N`, `undone N`, `rm N`, `edit N "10:00-11:00 text"` | the planner from a shell |
 | `daylapse label --frame PATH --text "what it was"` | rename one frame's line |
+| `daylapse note --day D --text "summary"` | the day's summary, shown on its collage row |
 | `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
@@ -175,6 +176,27 @@ daylapse export 2026-12-11        # → ~/.local/share/daylapse/notes/2026-12-11
 The export writes the day note (if one was set from a shell with `daylapse note --day`), the tasks as markdown checkboxes under **Tasks**, the planner entries under **Planner**, and every labelled frame under **Labelled frames** with its time and an embed.
 
 Older archives may carry notes written before this: they still exist in the database, still match search, and the pencil marks the frames that have one. Nothing is deleted, and `daylapse note` remains available for a day-level sentence.
+
+## The collage pane
+
+**Collage** in the folder row turns the list into the days you have collages for:
+
+```
+Daily collage (5)
+2026-12-11  Recap of the day: built the search la…
+2026-12-10  Planning day: ribbon, planner state…
+2026-12-09  Course day: platform engineering …
+2026-12-08  Reading day: papers on knowledge …
+2026-12-07
+```
+
+- One row per `collages/YYYY-MM-DD.png`, newest first. Selecting a row shows that day's collage in the preview pane.
+- **Double-click a row** to write the day's summary in place; the same row text is the day note, so it matches `daylapse note --day`, appears in `daylapse export`, and is searchable. Empty text keeps the old summary; clearing is right-click → **Clear the day summary**.
+- **Right-click** a row for **Rebuild this collage** (regenerates the PNG after the day filled up) and **Open the image**.
+- **Frames** switches back to the minute-by-minute list, which is the default. The All / Edited filters and the day selector belong to the frames pane and hide while collages are showing.
+- Entering the pane builds the viewed day's collage if it does not exist yet, so the button always lands on something.
+
+Scripting: `daylapse-gui --pane=collage|frames`.
 
 ## The planner ribbon
 
@@ -294,7 +316,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, the age of the newest frame and the grabber in use.
 - **Transport row** — Start, Pause, Stop. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down. The frame count for the day lives in the frames header and the day selector.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
-- **Folder row** — the frames path, a button that opens the frames directory, **Collage** for the current day, **Tasks (N)** with the open count, and a day selector for browsing earlier days.
+- **Folder row** — the frames path, a small folder icon that opens that directory, **Tasks (N)** with the open count, **Frames** / **Collage** to switch the list pane, and a day selector for browsing earlier days.
 - **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
 - **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A run of the same title is written once, at the frame where it starts; the rows under it keep only their time, so a change of window is the only thing that draws the eye. Double-click a row to rewrite that text in place: Enter or clicking away saves, Esc cancels, an empty field restores the automatic title. A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; the preview's double-click opens the full image.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and label. It is the tallest thing in the window because the note box that used to sit under it is gone; double-click opens the full image.
