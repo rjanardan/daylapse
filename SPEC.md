@@ -420,12 +420,15 @@ archive possible (`DAYLAPSE_DATA=/tmp/demo/… daylapse-index index --dir /tmp/d
 ### 8.0 The panel in pictures
 
 Every screenshot below came out of `ci/demo-shots.sh`, which builds a throwaway archive
-in `/tmp/dl-demo`. They were taken at v1.17.1 and will lag the code — a button that has
-moved, a label that has changed shape, a ruler tick that is no longer drawn. Use them to
-recognise the parts of the window, then read the code for what is true now. The script draws 135 synthetic frames with ImageMagick — generic window names
-(Editor, Browser, Terminal), grey content blocks — , five planner entries, one frame
-note and one day note. No real screen content appears in them, and the same script can
-regenerate the set.
+in `/tmp/dl-demo`: 135 synthetic frames drawn with ImageMagick (generic window names —
+Editor, Browser, Terminal — over grey content blocks), five planner entries, one frame
+note and one day note. No real screen content appears in them, and the same script
+regenerates the set.
+
+They were taken at v1.17.1 and will lag the code — a button that has moved, a label whose
+shape changed, a ruler tick that is no longer drawn. Use them to recognise the parts of
+the window, then read the code for what is true now; when a caption and the running
+program disagree, the program is right.
 
 ![Whole window with frames list, preview and ribbon](screens/01-panel.png)
 
