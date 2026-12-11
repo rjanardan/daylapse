@@ -1665,11 +1665,15 @@ public:
     {
         if (!searchLeft_ || !split_)
             return;
-        const int w = split_->sizes().value(0);
-        // The eye compares the field's border with the "P" of "Preview", which sits
-        // 8 px inside the pane's margin: match the glyph, not the pane edge.
-        if (w > 0)
-            searchLeft_->setFixedWidth(w + split_->handleWidth() - 6);
+        // Align the field with the "All" chip in the frames header: ask that widget
+        // where it sits instead of deriving the offset from margins and widths,
+        // which had been re-calibrated by hand every time the header changed.
+        if (!filterAll_)
+            return;
+        const int target = filterAll_->mapTo(this, QPoint(0, 0)).x();
+        const int base = split_->mapTo(this, QPoint(0, 0)).x();
+        if (target > base)
+            searchLeft_->setFixedWidth(target - base - 6);   // less the row's spacing
     }
 
     // Splitter sizes only stick once the window has a width, so this runs from a
