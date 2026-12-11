@@ -614,6 +614,19 @@ password on screen, a card number — and because most frames are not worth the 
 
 Deleting is the only destructive action in the panel, and it is the only one that asks.
 
+**A rebuild must not disturb an edit.** `refreshFrames()` clears and repopulates the list,
+and it runs whenever a screenshot arrives — every few seconds while capture is on. Two things
+follow from that, both learned the hard way:
+
+- **Ticks and the cursor survive the rebuild.** The checked paths are captured before the clear
+  and re-applied after it, and the cursor is chosen in this order: an explicit
+  `pendingCurrentRow_`, then the old path, then the old row index, then the newest row. Before
+  this, every arriving frame wiped the selection (which read as the panel "toggling in and out
+  of Edit") and threw the cursor to the bottom.
+- **After a delete the cursor lands on the entry before the first one removed**, not on the
+  newest frame. `deleteSelectedFramesNow()` records that anchor before the files go, so the eye
+  keeps its place in the list.
+
 Selection is **extended**: a click picks a frame, `Shift`+`Up/Down` (or a click further
 down) extends the run, `Ctrl`+click toggles single rows, `Ctrl+A` takes the visible day.
 Plain arrows still walk the day one frame at a time, which is what they did before sets

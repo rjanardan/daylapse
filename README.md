@@ -128,6 +128,10 @@ once, with two exits:
 The trash folder sits beside `frames/`, never inside it, so a trashed day never shows up in the
 day selector. Finish with **Done**.
 
+Edit mode holds its ground while capture continues: a new screenshot arriving does not clear
+your ticks, and after a delete the cursor lands on the frame that sat before the one you removed
+rather than jumping to the newest.
+
 ## Cropping a frame
 
 Press **Crop** in the preview header and a rectangle is already there, sitting on the picture

@@ -3488,10 +3488,18 @@ private:
                 : (day == todayString() ? QString("Frames today — %1 (%2)").arg(day).arg(files.size())
                                         : QString("Frames — %1 (%2)").arg(day).arg(files.size()));
         applyFramesTitle();
-        if (editMode_)
-            syncEditChecks();      // rows rebuilt: give them their boxes back
 
         const QString keep = currentFramePath();
+        const int prevRow = framesList_->currentRow();
+        // Ticks survive a rebuild: a new screenshot arriving must not clear what the
+        // person has already chosen.
+        QStringList ticked;
+        if (editMode_)
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (it->checkState() == Qt::Checked)
+                    ticked << it->data(Qt::UserRole).toString();
+            }
         if (!force && framesList_->count() == shown && shown > 0) {
             // same number of entries: only refresh the newest row's title
             return;
@@ -3545,15 +3553,43 @@ private:
         }
 
         int row = -1;
-        if (!wasTail && !keep.isEmpty())
+        if (pendingCurrentRow_ >= 0) {
+            row = qBound(0, pendingCurrentRow_, framesList_->count() - 1);
+            pendingCurrentRow_ = -1;
+        } else if (!keep.isEmpty()) {
             row = rowOfPath(keep);
+        }
+        // Nothing in particular was asked for: stay where the eye was rather than
+        // jumping to the newest frame. A deleted or vanished row leaves the cursor at its
+        // own index, which now holds the entry that followed it.
+        if (row < 0 && prevRow >= 0)
+            row = qBound(0, prevRow, framesList_->count() - 1);
         if (row < 0)
-            row = framesList_->count() - 1;      // keep following the newest frame
-        followTail_ = (row == framesList_->count() - 1);
+            row = framesList_->count() - 1;
+        followTail_ = (row == framesList_->count() - 1) && wasTail;
         if (row >= 0) {
             framesList_->setCurrentRow(row);
             framesList_->scrollToItem(framesList_->item(row));
         }
+        if (editMode_ && !ticked.isEmpty()) {
+            syncEditChecks();
+            syncingEdit_ = true;
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (ticked.contains(it->data(Qt::UserRole).toString())) {
+                    it->setCheckState(Qt::Checked);
+                    it->setSelected(true);
+                }
+            }
+            syncingEdit_ = false;
+            updateEditRow();
+        } else if (editMode_) {
+            syncEditChecks();
+        }
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "refresh: row %d of %d (%s)%s\n", row, framesList_->count(),
+                    row >= 0 ? qPrintable(framesList_->item(row)->text().trimmed()) : "none",
+                    editMode_ ? " [edit]" : "");
         showPreview(framesList_->currentItem());
     }
 
@@ -3647,6 +3683,18 @@ private:
         const QStringList picked = selectedPaths();
         if (picked.isEmpty())
             return;
+        // Where the eye should land afterwards: the entry that sat before the first one
+        // removed. Jumping to the newest frame loses the place entirely.
+        int anchor = -1;
+        for (int i = 0; i < framesList_->count(); ++i)
+            if (framesList_->item(i)->isSelected()) {
+                anchor = i;
+                break;
+            }
+        pendingCurrentRow_ = anchor > 0 ? anchor - 1 : 0;
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "delete: %d picked, first at row %d, cursor -> %d\n",
+                    int(picked.size()), anchor, pendingCurrentRow_);
         const QString trashRoot = mediaRoot() + "/.trash";
         int moved = 0, failed = 0;
         for (const QString &path : picked) {
@@ -4830,6 +4878,7 @@ private:
     QPushButton *editCancelBtn_ = nullptr;
     bool editMode_ = false;
     bool syncingEdit_ = false;
+    int pendingCurrentRow_ = -1;      // where the cursor goes when the list is rebuilt
     QAction *actNotesDir_ = nullptr;
     QString titleStem_ = "Frames today";
     QString framesTitleBase_;
