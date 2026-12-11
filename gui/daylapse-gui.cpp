@@ -1609,6 +1609,21 @@ public:
         // Same inset the combos get from two leading spaces: a spin box does not honour
         // padding-left under Breeze either, but it parses around a prefix.
         intervalSpin_->setPrefix(QStringLiteral("  "));
+        // Breeze draws this spin box with no visible frame, so beside two framed combos it
+        // reads as a label. A stylesheet on the control itself draws a seam through the
+        // arrow buttons, so the frame is a plain wrapper: the spin stays native inside it.
+        auto *spinFrame = new QFrame(this);
+        spinFrame->setObjectName("spinFrame");
+        spinFrame->setStyleSheet(
+            "#spinFrame {"
+            "  border: 1px solid palette(mid);"
+            "  border-radius: 4px;"
+            "  background: palette(base);"
+            "}");
+        auto *spinLay = new QHBoxLayout(spinFrame);
+        spinLay->setContentsMargins(2, 0, 0, 0);
+        spinLay->setSpacing(0);
+        spinLay->addWidget(intervalSpin_);
         intervalSpin_->setToolTip("Seconds between screenshots");
         intervalSpin_->setValue(configInt("interval", 60));
         intervalSpin_->setFixedWidth(68);
@@ -1619,7 +1634,7 @@ public:
         intervalIcon->setPixmap(QIcon::fromTheme("clock").pixmap(16));
         intervalIcon->setToolTip("Seconds between screenshots");
         controlRow->addWidget(intervalIcon, 0, Qt::AlignVCenter);
-        controlRow->addWidget(intervalSpin_, 0, Qt::AlignVCenter);
+        controlRow->addWidget(spinFrame, 0, Qt::AlignVCenter);
 
         // Capture width, as three profiles rather than a pixel box: the choice is about
         // what the frames are for, and every preset is a measured size.
