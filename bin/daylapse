@@ -16,6 +16,7 @@
 #   daylapse collage [YYYY-MM-DD] [--cols N] [--width PX]         nine distinctive frames in one image
 #   daylapse slot add "09:00-10:00 text" [--day D]                a planner entry for a block of time
 #   daylapse slot ls [--day D] | done N | undone N | rm N | edit N "10:00-11:00 text"
+#   daylapse label --frame PATH [--text "what it was"]             rename one frame's line
 #   daylapse status                                              frames today, newest age, disk use
 #   daylapse doctor                                              check this session before capturing
 #   daylapse size                                                per-day disk use
@@ -425,6 +426,11 @@ case "${1:-help}" in
     shift
     [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
     exec "$INDEX" slot "$@"
+    ;;
+  label)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" label "$@"
     ;;
   notes)
     shift

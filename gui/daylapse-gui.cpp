@@ -1068,6 +1068,13 @@ public:
                         filterNotes_->setChecked(filterMode_ == 1);
                         applyFilter();
                     }
+                    else if (cmd.startsWith("label\t")) {
+                        renameCurrent(cmd.mid(QString("label\t").size()));
+                    }
+                    else if (cmd == "label-edit") {
+                        if (auto *it = framesList_->currentItem())
+                            startLabelEdit(it);
+                    }
                     else if (cmd.startsWith("zoom\t")) {
                         openZoom(cmd.mid(QString("zoom\t").size()).trimmed());
                     }
@@ -1175,12 +1182,10 @@ public:
                     followTail_ = (framesList_->row(now) == framesList_->count() - 1);
                     showPreview(now);
                 });
+        // Double-click renames the line after the time, because that label is the
+        // part people want to correct. Opening the file is one pane away.
         connect(framesList_, &QListWidget::itemDoubleClicked, this,
-                [this](QListWidgetItem *it) {
-                    if (!it)
-                        return;
-                    openPath(it->data(searchMode_ ? Qt::UserRole + 3 : Qt::UserRole).toString());
-                });
+                [this](QListWidgetItem *it) { startLabelEdit(it); });
         preview_->onOpen = [this] { openPath(preview_->path()); };
 
         connect(intervalSpin_, &QSpinBox::valueChanged, this, [this](int v) {
@@ -1227,6 +1232,23 @@ public:
 
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
 
+    void renameCurrent(const QString &text)
+    {
+        if (auto *it = framesList_->currentItem())
+            startLabelEdit(it);
+        if (labelEdit_ && labelEdit_->isVisible()) {
+            labelEdit_->setText(text);
+            commitLabelEdit();
+        }
+    }
+
+    void renameOpen()
+    {
+        showWindow();
+        if (auto *it = framesList_->currentItem())
+            startLabelEdit(it);
+    }
+
     void openZoom(const QString &which)
     {
         if (which == "fit" && !fit_)
@@ -1270,6 +1292,15 @@ protected:
     {
         if (obj == noteEdit_ && ev->type() == QEvent::FocusOut && noteDirty_)
             saveNote(false);
+        if (obj == labelEdit_) {
+            if (ev->type() == QEvent::KeyPress
+                && static_cast<QKeyEvent *>(ev)->key() == Qt::Key_Escape) {
+                labelEdit_->hide();          // Esc leaves the old label alone
+                return true;
+            }
+            if (ev->type() == QEvent::FocusOut)
+                commitLabelEdit();           // clicking elsewhere keeps the edit
+        }
         if (obj == slotEdit_) {
             if (ev->type() == QEvent::KeyPress) {
                 auto *k = static_cast<QKeyEvent *>(ev);
@@ -1792,6 +1823,59 @@ private:
             refreshFrames(true);
     }
 
+    // Renaming a frame row in place: the field covers the text after the time.
+    void startLabelEdit(QListWidgetItem *item)
+    {
+        if (!item || searchMode_)
+            return;
+        const QString path = item->data(Qt::UserRole).toString();
+        if (path.isEmpty())
+            return;
+        if (!labelEdit_) {
+            labelEdit_ = new QLineEdit(framesList_->viewport());
+            labelEdit_->installEventFilter(this);
+            connect(labelEdit_, &QLineEdit::returnPressed, this, [this] { commitLabelEdit(); });
+            // A scrolling list cannot keep a child widget over a row.
+            connect(framesList_->verticalScrollBar(), &QScrollBar::valueChanged, labelEdit_,
+                    &QWidget::hide);
+            labelEdit_->hide();
+        }
+        labelPath_ = path;
+        labelEdit_->setText(frameMeta_.value(path).value(0));
+        labelEdit_->setPlaceholderText("what was this?  empty restores the automatic title");
+
+        const QRect r = framesList_->visualItemRect(item);
+        const int timeW = QFontMetrics(framesList_->font())
+                              .horizontalAdvance("00:00  ") + 6;
+        labelEdit_->setGeometry(r.left() + timeW, r.top() + 1,
+                                qMax(80, r.width() - timeW - 6), r.height() - 2);
+        labelEdit_->show();
+        labelEdit_->raise();
+        labelEdit_->setFocus();
+        labelEdit_->selectAll();
+        statusBar()->showMessage("rename this frame — Enter saves, Esc cancels", 5000);
+    }
+
+    void commitLabelEdit()
+    {
+        if (!labelEdit_ || !labelEdit_->isVisible())
+            return;
+        const QString text = labelEdit_->text().trimmed();
+        const QString path = labelPath_;
+        labelEdit_->hide();
+        if (path.isEmpty())
+            return;
+        QString quoted = path;
+        quoted.replace("'", "'\\''");
+        QString arg = text;
+        arg.replace("\"", "\\\"");
+        const QString out = run(QString("daylapse-index label --frame '%1' --text \"%2\"")
+                                    .arg(quoted, arg), 6000);
+        statusBar()->showMessage(out.section('\n', 0, 0), 4000);
+        metaDay_.clear();                 // the label lives in the meta payload
+        refreshFrames(true);
+    }
+
     // The planner editor: one line, anchored over the block it will fill.
     void openSlotEditor(const QString &day, qint64 start, qint64 end, int id, const QString &text)
     {
@@ -2138,6 +2222,8 @@ private:
     bool searchMode_ = false;
     int searchHits_ = 0;
     QPlainTextEdit *noteEdit_ = nullptr;
+    QLineEdit *labelEdit_ = nullptr;
+    QString labelPath_;
     QLineEdit *slotEdit_ = nullptr;
     QString slotDay_;
     qint64 slotStart_ = 0;
@@ -2198,6 +2284,8 @@ int main(int argc, char **argv)
     QString noteText;
     QString slotSpec;
     QString zoomSpec;
+    QString labelSpec;
+    bool labelEditOnly = false;
     bool noteGiven = false;
     QString filterGiven;
     bool searchGiven = false;
@@ -2211,6 +2299,12 @@ int main(int argc, char **argv)
             wantCollage = true;
         } else if (a.startsWith("--filter=")) {
             filterGiven = a.mid(QString("--filter=").size());
+        } else if (a == "--label-edit") {
+            labelEditOnly = true;
+        } else if (a.startsWith("--label=")) {
+            labelSpec = a.mid(QString("--label=").size());
+        } else if (a == "--label" && i + 1 < argc) {
+            labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
         } else if (a.startsWith("--slot=")) {
@@ -2255,6 +2349,10 @@ int main(int argc, char **argv)
             if (wantTasks) {
                 trace("sending tasks");
                 probe.write("tasks");
+            } else if (labelEditOnly) {
+                probe.write("label-edit");
+            } else if (!labelSpec.isEmpty()) {
+                probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
             } else if (!slotSpec.isEmpty()) {
@@ -2313,6 +2411,10 @@ int main(int argc, char **argv)
         w.openSlot(slotSpec);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
+    else if (!labelSpec.isEmpty())
+        w.renameCurrent(labelSpec);
+    else if (labelEditOnly)
+        w.renameOpen();
     else if (!filterGiven.isEmpty())
         w.openFilter(filterGiven);
     else if (wantCollage)

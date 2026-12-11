@@ -73,7 +73,8 @@ def db(create: bool = True) -> sqlite3.Connection:
               url      TEXT,
               fp       BLOB,
               changed  INTEGER DEFAULT 1,
-              full_ocr INTEGER DEFAULT 0
+              full_ocr INTEGER DEFAULT 0,
+              label    TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS frames_day_epoch ON frames(day, epoch);
             CREATE VIRTUAL TABLE IF NOT EXISTS frames_fts USING fts5(
@@ -134,6 +135,10 @@ def db(create: bool = True) -> sqlite3.Connection:
             );
             """
         )
+        # Older databases predate the hand-written label column.
+        cols = {r[1] for r in con.execute("PRAGMA table_info(frames)")}
+        if "label" not in cols:
+            con.execute("ALTER TABLE frames ADD COLUMN label TEXT NOT NULL DEFAULT ''")
         con.commit()
     return con
 
@@ -793,19 +798,24 @@ def cmd_meta(args) -> int:
     day = args.day or datetime.now().strftime("%Y-%m-%d")
     frames = []
     for r in con.execute(
-        "SELECT f.path, f.epoch, f.title, f.url, f.app, f.changed,"
+        "SELECT f.path, f.epoch, f.title, f.url, f.app, f.changed, f.label,"
         "       (SELECT n.text FROM notes n WHERE n.frame_path = f.path AND n.kind = 'frame') AS note"
         " FROM frames f WHERE f.day = ? ORDER BY f.epoch",
         (day,),
     ):
         row = dict(r)
-        # OCR titles can be icon soup ("5 o T TG G 1. in left frane"); when the
-        # title is not language, the site or the app says more.
-        title = row.get("title") or ""
-        if word_score(title) >= 2:
-            row["label"] = title
+        custom = (row.get("label") or "").strip()
+        row["custom"] = bool(custom)
+        if custom:
+            row["label"] = custom          # what the person typed wins
         else:
-            row["label"] = site_of(row.get("url") or "") or (row.get("app") or "")
+            # OCR titles can be icon soup ("5 o T TG G 1. in left frane"); when the
+            # title is not language, the site or the app says more.
+            title = row.get("title") or ""
+            if word_score(title) >= 2:
+                row["label"] = title
+            else:
+                row["label"] = site_of(row.get("url") or "") or (row.get("app") or "")
         frames.append(row)
     day_note = con.execute(
         "SELECT text FROM notes WHERE day = ? AND kind = 'day'", (day,)
@@ -823,6 +833,26 @@ def cmd_meta(args) -> int:
             ensure_ascii=False,
         )
     )
+    return 0
+
+
+def cmd_label(args) -> int:
+    """Rename one frame: the line that sits after its time in the panel."""
+    con = db()
+    if not args.frame:
+        print("label needs --frame PATH (or --at EPOCH)", file=sys.stderr)
+        return 2
+    row = con.execute("SELECT path, day FROM frames WHERE path = ?", (args.frame,)).fetchone()
+    if not row:
+        print(f"no indexed frame at {args.frame}", file=sys.stderr)
+        return 1
+    text = (args.text or "").strip()
+    con.execute("UPDATE frames SET label = ? WHERE path = ?", (text, args.frame))
+    con.commit()
+    if text:
+        print(f"label set: {fmt_hm(int(os.path.getmtime(args.frame)))} {text}")
+    else:
+        print("label cleared")
     return 0
 
 
@@ -1348,6 +1378,11 @@ def main() -> int:
     pm = sub.add_parser("meta", help="one day's frames, titles and notes as JSON")
     pm.add_argument("--day")
     pm.set_defaults(func=cmd_meta)
+
+    plb = sub.add_parser("label", help="rename one frame's line in the panel")
+    plb.add_argument("--frame")
+    plb.add_argument("--text")
+    plb.set_defaults(func=cmd_label)
 
     psl = sub.add_parser("slot", help="planner entries for a block of time")
     psl.add_argument("action", choices=["add", "ls", "done", "undone", "rm", "edit"])
