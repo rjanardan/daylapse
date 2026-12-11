@@ -778,6 +778,31 @@ protected:
         }
     }
 
+public:
+    // Debug-only: deliver the same press / double-click a mouse would, so the
+    // select-versus-edit split can be exercised where synthetic pointer input from
+    // outside the app is discarded.
+    void probeClick(qint64 epoch, bool dbl)
+    {
+        const int x = xFor(epoch);      // widget coordinates are content coordinates
+        const int y = kPadTop + kCapH + kGap + kPlanH / 2;
+        if (x < 0)
+            return;
+        if (dbl) {
+            QMouseEvent d(QEvent::MouseButtonDblClick, QPointF(x, y), QPointF(x, y),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(this, &d);
+        } else {
+            QMouseEvent press(QEvent::MouseButtonPress, QPointF(x, y), QPointF(x, y),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(this, &press);
+            QMouseEvent rel(QEvent::MouseButtonRelease, QPointF(x, y), QPointF(x, y),
+                            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(this, &rel);
+        }
+    }
+
+protected:
     void mousePressEvent(QMouseEvent *e) override
     {
         if (e->button() != Qt::LeftButton)
@@ -798,11 +823,11 @@ protected:
             if (const SlotItem *hit = slotAt(int(e->position().x()))) {
                 if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
                     fprintf(stderr, "ribbon select id=%d\n", hit->id);
+                // A single press only selects: the editor is one double-click away,
+                // because selecting is what the arrow keys act on.
                 selectedSlot_ = hit->id;
                 setFocus(Qt::MouseFocusReason);
                 update();
-                if (onSlotOpen)
-                    onSlotOpen(hit->id);
                 return;
             }
             selectedSlot_ = -1;          // an empty cell starts a new entry instead
@@ -815,6 +840,23 @@ protected:
         }
         if (onSeek)
             onSeek(epochAt(int(e->position().x())));
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *e) override
+    {
+        if (e->button() != Qt::LeftButton)
+            return;
+        const int y = int(e->position().y());
+        const int planY = kPadTop + kCapH + kGap;
+        if (y < planY || y >= planY + kPlanH)
+            return;
+        if (const SlotItem *hit = slotAt(int(e->position().x()))) {
+            if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                fprintf(stderr, "ribbon open id=%d (double click)\n", hit->id);
+            selectedSlot_ = hit->id;
+            if (onSlotOpen)
+                onSlotOpen(hit->id);
+        }
     }
 
     void mouseReleaseEvent(QMouseEvent *e) override
@@ -837,6 +879,10 @@ protected:
     {
         const int x = ev->pos().x();
         const SlotItem *hit = slotAt(x);
+        if (hit) {
+            selectedSlot_ = hit->id;     // keep the keyboard on what the menu acts on
+            update();
+        }
         QMenu menu(this);
         if (hit) {
             const int id = hit->id;
@@ -1395,6 +1441,12 @@ public:
                         if (auto *it = framesList_->currentItem())
                             startLabelEdit(it);
                     }
+                    else if (cmd.startsWith("ribbon-click\t")) {
+                        probeRibbon(cmd.mid(QString("ribbon-click\t").size()), false);
+                    }
+                    else if (cmd.startsWith("ribbon-dclick\t")) {
+                        probeRibbon(cmd.mid(QString("ribbon-dclick\t").size()), true);
+                    }
                     else if (cmd.startsWith("frames-width\t")) {
                         setFramesWidth(cmd.mid(QString("frames-width\t").size()).trimmed().toInt());
                     }
@@ -1572,7 +1624,24 @@ public:
     void openSlotState(const QString &spec) { setSlotStateAt(spec); }
     void selectSlot(const QString &spec) { selectSlotAt(spec); }
     void framesWidth(const QString &spec) { setFramesWidth(spec.trimmed().toInt()); }
+    void ribbonClick(const QString &spec) { probeRibbon(spec, false); }
+    void ribbonDblClick(const QString &spec) { probeRibbon(spec, true); }
     void openDay(const QString &day) { showDay(day.trimmed()); }
+
+    // Debug-only entry point for the select-versus-edit split.
+    void probeRibbon(const QString &spec, bool dbl)
+    {
+        if (!qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
+            statusBar()->showMessage("--ribbon-probe needs DAYLAPSE_GUI_DEBUG=1", 4000);
+            return;
+        }
+        static const QRegularExpression re(R"(^\s*(\d{1,2}):(\d{2})\s*$)");
+        const auto m = re.match(spec.trimmed());
+        if (!m.hasMatch())
+            return;
+        const qint64 t = viewMidnight() + (m.captured(1).toInt() * 60 + m.captured(2).toInt()) * 60;
+        ribbon_->probeClick(t, dbl);
+    }
 
     void setFramesWidth(int w)
     {
@@ -3019,6 +3088,8 @@ int main(int argc, char **argv)
     QString paneSpec;
     QString daySpec;
     QString framesWidthSpec;
+    QString ribbonClickSpec;
+    bool ribbonClickDbl = false;
     QString zoomSpec;
     QString labelSpec;
     bool labelEditOnly = false;
@@ -3043,6 +3114,11 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--ribbon-click=")) {
+            ribbonClickSpec = a.mid(QString("--ribbon-click=").size());
+        } else if (a.startsWith("--ribbon-dclick=")) {
+            ribbonClickSpec = a.mid(QString("--ribbon-dclick=").size());
+            ribbonClickDbl = true;
         } else if (a.startsWith("--frames-width=")) {
             framesWidthSpec = a.mid(QString("--frames-width=").size());
         } else if (a == "--frames-width" && i + 1 < argc) {
@@ -3111,6 +3187,9 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!ribbonClickSpec.isEmpty()) {
+                probe.write(QString(ribbonClickDbl ? "ribbon-dclick\t" : "ribbon-click\t")
+                            .toUtf8() + ribbonClickSpec.toUtf8());
             } else if (!framesWidthSpec.isEmpty()) {
                 probe.write(QString("frames-width\t" + framesWidthSpec).toUtf8());
             } else if (!daySpec.isEmpty()) {
@@ -3193,6 +3272,8 @@ int main(int argc, char **argv)
         w.openDay(daySpec);
     else if (!framesWidthSpec.isEmpty())
         w.setFramesWidth(framesWidthSpec.toInt());
+    else if (!ribbonClickSpec.isEmpty())
+        w.probeRibbon(ribbonClickSpec, ribbonClickDbl);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())
