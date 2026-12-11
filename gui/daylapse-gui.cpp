@@ -1478,9 +1478,18 @@ public:
         revBtn_->setToolTip("Play the day backwards");
         nextBtn_ = new QPushButton(QIcon::fromTheme("media-skip-forward"), QString(), this);
         nextBtn_->setToolTip("Next frame");
-        speedBtn_ = new QPushButton("4 fps", this);
-        speedBtn_->setToolTip("Playback speed: click to cycle 1, 2, 4, 8, 16 frames per second");
-        for (QPushButton *b : {prevBtn_, revBtn_, playBtn_, nextBtn_, speedBtn_}) {
+        // A combo, not a cycling button: getting from 8 fps to 1 by pressing a button
+        // five times is the kind of small tax that makes a control feel hostile.
+        speedCombo_ = new QComboBox(this);
+        for (double f : {1.0, 2.0, 4.0, 8.0, 16.0})
+            // Two spaces, as in the day selector: padding-left is ignored for a combo's
+            // label box under Breeze, and styling the whole control loses its chevron.
+            speedCombo_->addItem(QString("  %1 fps").arg(f, 0, 'g', 2), f);
+        speedCombo_->setCurrentIndex(0);          // 1 fps: the pace a person can follow
+        speedCombo_->setToolTip("Playback speed, in frames per second");
+        speedCombo_->setMinimumContentsLength(5);
+        speedCombo_->setFixedHeight(22);
+        for (QPushButton *b : {prevBtn_, revBtn_, playBtn_, nextBtn_}) {
             b->setFixedHeight(22);
             b->setStyleSheet(cueStyle());
             previewHead->addWidget(b, 0, Qt::AlignVCenter);
@@ -1489,7 +1498,8 @@ public:
         revBtn_->setFixedWidth(28);
         playBtn_->setFixedWidth(30);
         nextBtn_->setFixedWidth(28);
-        speedBtn_->setFixedWidth(56);
+        speedCombo_->setFixedWidth(76);
+        previewHead->addWidget(speedCombo_, 0, Qt::AlignVCenter);
         previewHead->addStretch(1);
         auto *zoomOutBtn = new QPushButton(QString::fromUtf8("\u2212"), this);
         zoomOutBtn->setToolTip("Zoom out (Ctrl+wheel on the image)");
@@ -1511,14 +1521,10 @@ public:
         connect(nextBtn_, &QPushButton::clicked, this, [this] { stepFrame(1); });
         connect(playBtn_, &QPushButton::clicked, this, [this] { togglePlayback(1); });
         connect(revBtn_, &QPushButton::clicked, this, [this] { togglePlayback(-1); });
-        connect(speedBtn_, &QPushButton::clicked, this, [this] {
-            static const double speeds[] = {1, 2, 4, 8, 16};
-            int i = 0;
-            for (int k = 0; k < 5; ++k)
-                if (qFuzzyCompare(speeds[k], playFps_))
-                    i = k;
-            setPlayFps(speeds[(i + 1) % 5]);
-        });
+        connect(speedCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int i) {
+                    setPlayFps(speedCombo_->itemData(i).toDouble());
+                });
 
         playTimer_ = new QTimer(this);
         playTimer_->setInterval(int(1000 / playFps_));
@@ -1679,6 +1685,13 @@ public:
                     else if (cmd == "clear") clearSearch();
                     else if (cmd == "tasks") showTasks();
                     else if (cmd == "collage") showCollage();
+                    else if (cmd.startsWith("speed\t")) setPlayFps(cmd.mid(6).toDouble());
+                    // Drives the combo the way a pick does: setCurrentIndex emits the
+                    // same currentIndexChanged a user's choice emits.
+                    else if (cmd.startsWith("speed-index\t"))
+                        speedCombo_->setCurrentIndex(cmd.mid(12).toInt());
+                    else if (cmd.startsWith("play\t")) startPlayback(cmd.mid(5).toInt() < 0 ? -1 : 1);
+                    else if (cmd == "pause") stopPlayback();
                     else if (cmd.startsWith("filter\t")) {
                         const QString which = cmd.mid(QString("filter\t").size()).trimmed();
                         filterMode_ = (which == "notes") ? 1 : 0;
@@ -2811,7 +2824,13 @@ private:
     void setPlayFps(double fps)
     {
         playFps_ = fps;
-        speedBtn_->setText(QString("%1 fps").arg(fps, 0, 'g', 2));
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "playback: %g fps\n", fps);
+        if (speedCombo_ && qAbs(speedCombo_->currentData().toDouble() - fps) > 0.001) {
+            const int i = speedCombo_->findData(fps);
+            if (i >= 0)
+                speedCombo_->setCurrentIndex(i);
+        }
         if (playTimer_) {
             playTimer_->setInterval(int(1000 / fps));
             if (playing_)
@@ -3510,12 +3529,12 @@ private:
     int openTasks_ = 0;
     FramePreview *preview_ = nullptr;
     QTimer *playTimer_ = nullptr;
-    double playFps_ = 4.0;
+    double playFps_ = 1.0;
     bool playing_ = false;
     QPushButton *prevBtn_ = nullptr;
     QPushButton *playBtn_ = nullptr;
     QPushButton *nextBtn_ = nullptr;
-    QPushButton *speedBtn_ = nullptr;
+    QComboBox *speedCombo_ = nullptr;
     QPushButton *revBtn_ = nullptr;
     int playDir_ = 1;
     Ribbon *ribbon_ = nullptr;

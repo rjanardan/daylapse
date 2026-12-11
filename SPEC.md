@@ -571,8 +571,11 @@ not fitted. **The pan is clamped in the paint**, not in the drag handler, so a r
 drag, a zoom change or a narrower pane can never leave the frame somewhere unreachable.
 
 Between the title and the zoom controls sits the transport: `⏮` (previous frame),
-`◀`/`⏸` (play backwards), `▶`/`⏸` (play forward), `⏭` (next frame), and a speed button
-that cycles 1, 2, 4, 8, 16 frames per second (default 4). The `◀` glyph is
+`◀`/`⏸` (play backwards), `▶`/`⏸` (play forward), `⏭` (next frame), and a **speed
+dropdown** offering 1, 2, 4, 8 and 16 frames per second, default **1**. It is a combo
+rather than a cycling button because reaching 1 fps from 8 by pressing a button five
+times is a needless tax; the combo's items carry the number as data, so the label and
+the interval come from one source. The `◀` glyph is
 `media-playback-start` mirrored at runtime — no theme ships a "play backwards" icon, and
 mirroring the forward one is exactly the intended meaning. The transport acts on the **frames list**, not on the
 preview directly: stepping moves the list's current row, and the preview, the caption and
@@ -700,6 +703,9 @@ A second launch connects, sends its request, and exits 0.
 | `label\tPATH\tTEXT` / `label-edit` | rewrite one frame's line |
 | `frames-width\tN` | same as dragging the splitter handle |
 | `zoom\tN` | preview zoom percent |
+| `speed\tFPS` | playback speed in frames per second |
+| `speed-index\tI` | pick the I-th speed from the combo — `setCurrentIndex`, so it travels the same signal a user's pick does |
+| `play\t±1` / `pause` | start playback forwards (`1`) or backwards (`-1`), or stop |
 | `ribbon-click\tHH:MM` / `ribbon-dclick\tHH:MM` | **debug only** (`DAYLAPSE_GUI_DEBUG=1`): post the QMouseEvent a click would deliver |
 | `preview-drag\tdx,dy` | **debug only**: post press/move/release to the preview |
 
