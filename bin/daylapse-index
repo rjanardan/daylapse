@@ -897,6 +897,19 @@ def cmd_meta(args) -> int:
     return 0
 
 
+def identity_from_path(path: str):
+    """The day and epoch a frame's own name states: 20261211-214100.jpg."""
+    import re as _re
+    m = _re.search(r"(\d{8})-(\d{6})", os.path.basename(path))
+    if not m:
+        return None
+    try:
+        stamp = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S")
+    except ValueError:
+        return None
+    return stamp.strftime("%Y-%m-%d"), int(stamp.timestamp())
+
+
 def cmd_label(args) -> int:
     """Hand-written text for one frame: replaces the automatic title, and carries
     tasks. A line of the form `- [ ] thing` becomes a task, exactly as it did in a
@@ -908,6 +921,23 @@ def cmd_label(args) -> int:
     row = con.execute(
         "SELECT path, day, epoch FROM frames WHERE path = ?", (args.frame,)
     ).fetchone()
+    if not row:
+        # A frame can exist before the index has met it — a crop saved beside its source
+        # is exactly that case. Its own name carries the identity, so the row is created
+        # here rather than refusing a label the person has just typed.
+        derived = identity_from_path(args.frame)
+        if derived is None:
+            print(f"no indexed frame at {args.frame}", file=sys.stderr)
+            return 1
+        day, epoch = derived
+        con.execute(
+            "INSERT OR IGNORE INTO frames(day, epoch, path) VALUES (?, ?, ?)",
+            (day, epoch, args.frame),
+        )
+        con.commit()
+        row = con.execute(
+            "SELECT path, day, epoch FROM frames WHERE path = ?", (args.frame,)
+        ).fetchone()
     if not row:
         print(f"no indexed frame at {args.frame}", file=sys.stderr)
         return 1

@@ -121,7 +121,8 @@ it to move it, drag outside to start a new one. The rest of the frame dims, and 
 
 - **Save** replaces the frame in place at quality 92 and reloads the preview. The day's text
   index still describes the old picture, so re-index the day when convenient.
-- **Save+** keeps the frame and writes the crop beside it as the next second —
+- **Save+** keeps the frame and writes the crop beside it as the next second, ready to label
+  immediately (the label command creates the database row from the frame's own name) —
   `20261211-165601.jpg` after `20261211-165600.jpg` — so it lands directly after its source in
   the list without breaking the naming scheme.
 

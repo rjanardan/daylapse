@@ -1043,6 +1043,13 @@ the archive keeps the option, the page keeps the size.
 
 ## 13. Pitfalls already paid for
 
+**A label on a frame the index has not met.** `Save+` writes a frame that has no row in
+`frames` yet, and `label` used to refuse anything unindexed — so text typed into a fresh crop
+was dropped, and only stuck once the indexer happened to reach the file (half a minute later,
+which is how it looked like a slow save). `cmd_label` now derives the day and epoch from the
+frame's own name (`20261211-214100.jpg`), inserts the row if it is missing, and then writes the
+label. A frame's identity is in its name, so a label never has to wait for OCR.
+
 **P1 — A widget created with `this` but never added to a layout sits at (0, 0).** The
 Tasks button rendered on top of the window title for a while. Every child must be
 added to a layout or explicitly positioned.
