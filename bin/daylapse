@@ -309,8 +309,10 @@ cmd_status() {
   day=$(date +%F); dir="$ROOT/$day"
   if [[ -d "$dir" ]]; then
     n=$(find "$dir" -maxdepth 1 -name '*.jpg' | wc -l)
-    last=$(find "$dir" -maxdepth 1 -name '*.jpg' -printf '%T@ %f\n' | sort -n | tail -1)
-    log "$day: $n frames, newest ${last:-none}, day size $(du -sh "$dir" | cut -f1)"
+    local stamp
+    stamp=$(find "$dir" -maxdepth 1 -name '*.jpg' -printf '%T@\n' | sort -n | tail -1 | cut -d. -f1)
+    last=$(date -d "@${stamp:-0}" +%H:%M 2>/dev/null || echo none)
+    log "$day: $n frames, newest ${stamp:+$last}, day size $(du -sh "$dir" | cut -f1)"
   else
     log "$day: no frames yet"
   fi

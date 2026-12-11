@@ -1060,8 +1060,8 @@ def cmd_export(args) -> int:
         "type: day-log",
         f"day: {day}",
         f"created: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
-        "provenance: model",
-        "ai_tool: daylapse",
+        "provenance: tool",          # written by a program, not by a model
+        "tool: daylapse",
         f"frames: {len(frames)}",
         f"notes: {len(rows)}",
         f"slots: {len(slots)}",

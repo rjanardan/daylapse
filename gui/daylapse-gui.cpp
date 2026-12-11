@@ -2154,8 +2154,9 @@ private:
         searchHint_->setText(
             searchHits_ == 0
                 ? QString("nothing found")
-                : QString("%1 sittings · %2 frames")
+                : QString("%1 sitting%2 · %3 frames")
                       .arg(searchHits_)
+                      .arg(searchHits_ == 1 ? "" : "s")
                       .arg(root.value("total_frames").toInt()));
         clearBtn_->setVisible(true);
         if (searchHits_ > 0) {
