@@ -510,12 +510,15 @@ public:
         setFixedHeight(kRibbonH);
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         setCursor(Qt::PointingHandCursor);
+        // Arrows move the selected block, so the canvas must be able to hold focus.
+        setFocusPolicy(Qt::StrongFocus);
     }
 
     std::function<void(qint64)> onSeek;                              // capture lane, ruler
     std::function<void(const QString &, qint64, qint64)> onSlotClick; // day, start, end
     std::function<void(int)> onSlotOpen;                             // planner block id
     std::function<void(int, const QString &)> onSlotState;           // id, planned|done|missed
+    std::function<void(int, int)> onSlotShift;                       // id, minutes
     std::function<void(int)> onSlotDelete;
     std::function<void(const QString &, qint64, qint64)> onSlotNew;
     std::function<void(qint64, qint64)> onHover;                     // cell start/end, 0 when none
@@ -532,6 +535,23 @@ public:
         days_ = days;
         pxh_ = qMax(8, pxPerHour);
         setFixedWidth(int(days_.size() * 24LL * pxh_));
+        if (selectedSlot_ >= 0) {
+            bool found = false;
+            for (const RibbonDay &d : days_)
+                for (const SlotItem &sl : d.plans)
+                    if (sl.id == selectedSlot_)
+                        found = true;
+            if (!found)
+                selectedSlot_ = -1;
+        }
+        update();
+    }
+
+    int selectedSlot() const { return selectedSlot_; }
+    void selectSlot(int id)
+    {
+        selectedSlot_ = id;
+        setFocus(Qt::OtherFocusReason);
         update();
     }
 
@@ -655,6 +675,11 @@ protected:
                     p.setBrush(fill);
                 }
                 p.drawRoundedRect(box, 3, 3);
+                if (s.id == selectedSlot_) {
+                    p.setBrush(Qt::NoBrush);
+                    p.setPen(QPen(palette().color(QPalette::Highlight), 2));
+                    p.drawRoundedRect(box.adjusted(-1, -1, 1, 1), 4, 4);
+                }
                 p.setPen(ink);
                 const QString mark = s.state == "done" ? QString::fromUtf8("\u2713 ")
                                      : s.state == "missed" ? QString::fromUtf8("\u2715 ")
@@ -748,10 +773,16 @@ protected:
 
         if (y >= planY && y < planY + kPlanH) {
             if (const SlotItem *hit = slotAt(int(e->position().x()))) {
+                if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                    fprintf(stderr, "ribbon select id=%d\n", hit->id);
+                selectedSlot_ = hit->id;
+                setFocus(Qt::MouseFocusReason);
+                update();
                 if (onSlotOpen)
                     onSlotOpen(hit->id);
                 return;
             }
+            selectedSlot_ = -1;          // an empty cell starts a new entry instead
             // Press and drag across cells: one entry for the whole stretch.
             dragDay_ = day;
             dragA_ = dragB_ = snapped(int(e->position().x()));
@@ -870,6 +901,29 @@ protected:
         update();
     }
 
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "ribbon key=%d selected=%d\n", e->key(), selectedSlot_);
+        if (selectedSlot_ >= 0) {
+            if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right) {
+                const int minutes = e->key() == Qt::Key_Left ? -15 : 15;
+                if (onSlotShift) {
+                    onSlotShift(selectedSlot_, minutes);
+                    e->accept();
+                    return;
+                }
+            }
+            if (e->key() == Qt::Key_Escape) {
+                selectedSlot_ = -1;
+                update();
+                e->accept();
+                return;
+            }
+        }
+        QWidget::keyPressEvent(e);
+    }
+
     void wheelEvent(QWheelEvent *e) override
     {
         const int dir = e->angleDelta().y() > 0 || e->angleDelta().x() > 0 ? 1 : -1;
@@ -929,6 +983,7 @@ private:
     bool dragging_ = false;
     int pressX_ = -1;
     QString dragDay_;
+    int selectedSlot_ = -1;
     qint64 dragA_ = 0;
     qint64 dragB_ = 0;
 };
@@ -1186,6 +1241,7 @@ public:
         };
         ribbon_->onSlotOpen = [this](int id) { editSlot(id); };
         ribbon_->onSlotState = [this](int id, const QString &state) { setSlotState(id, state); };
+        ribbon_->onSlotShift = [this](int id, int minutes) { shiftSlot(id, minutes); };
         ribbon_->onSlotDelete = [this](int id) { deleteSlot(id); };
         ribbon_->onSlotNew = [this](const QString &day, qint64 s, qint64 e) {
             openSlotEditor(day, s, e, -1, QString());
@@ -1239,6 +1295,9 @@ public:
                         filterAll_->setChecked(filterMode_ == 0);
                         filterNotes_->setChecked(filterMode_ == 1);
                         applyFilter();
+                    }
+                    else if (cmd.startsWith("slot-select\t")) {
+                        selectSlotAt(cmd.mid(QString("slot-select\t").size()));
                     }
                     else if (cmd.startsWith("slot-state\t")) {
                         setSlotStateAt(cmd.mid(QString("slot-state\t").size()));
@@ -1419,6 +1478,7 @@ public:
 
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
     void openSlotState(const QString &spec) { setSlotStateAt(spec); }
+    void selectSlot(const QString &spec) { selectSlotAt(spec); }
 
     void openPane(const QString &which)
     {
@@ -2276,6 +2336,43 @@ private:
         statusBar()->showMessage(QString("no planner entry at %1").arg(m.captured(0)), 4000);
     }
 
+    // `--slot-select "13:05"`: put the keyboard on the block covering that time,
+    // so the arrows can be exercised without guessing pixel coordinates.
+    void selectSlotAt(const QString &spec)
+    {
+        static const QRegularExpression re(R"(^\s*(\d{1,2}):(\d{2})\s*$)");
+        const auto m = re.match(spec.trimmed());
+        if (!m.hasMatch()) {
+            statusBar()->showMessage("expected: --slot-select 13:05", 4000);
+            return;
+        }
+        const qint64 t = viewMidnight() + (m.captured(1).toInt() * 60 + m.captured(2).toInt()) * 60;
+        for (const RibbonDay &d : ribbonDays_)
+            for (const SlotItem &sl : d.plans)
+                if (t >= sl.start && t < sl.end) {
+                    if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                        fprintf(stderr, "select: id=%d at %s\n", sl.id, qPrintable(spec));
+                    ribbon_->selectSlot(sl.id);
+                    statusBar()->showMessage(
+                        QString("selected %1–%2 · ←/→ moves 15 min")
+                            .arg(QDateTime::fromSecsSinceEpoch(sl.start).toString("HH:mm"),
+                                 QDateTime::fromSecsSinceEpoch(sl.end).toString("HH:mm")),
+                        6000);
+                    return;
+                }
+        statusBar()->showMessage(QString("no planner entry at %1").arg(spec), 4000);
+    }
+
+    void shiftSlot(int id, int minutes)
+    {
+        const QString out = run(QString("daylapse slot move %1 %2").arg(id).arg(minutes), 5000);
+        const QString line = out.section('\n', 0, 0).trimmed();
+        statusBar()->showMessage(line.isEmpty() ? "entry not moved" : line + "   ·   ←/→ moves 15 min", 3000);
+        timelineSig_.clear();
+        refreshTimeline();
+        ribbon_->setFocus();
+    }
+
     void setSlotState(int id, const QString &state)
     {
         const QString out = run(QString("daylapse slot state %1 %2").arg(id).arg(state), 5000);
@@ -2357,6 +2454,7 @@ private:
         }
         slotEdit_->hide();
         slotId_ = -1;
+        ribbon_->setFocus(Qt::OtherFocusReason);
         if (!cmd.isEmpty()) {
             const QString out = run(cmd, 6000);
             statusBar()->showMessage(out.isEmpty() ? "planner entry not saved"
@@ -2736,6 +2834,7 @@ int main(int argc, char **argv)
     QString noteText;
     QString slotSpec;
     QString slotStateSpec;
+    QString slotSelectSpec;
     QString paneSpec;
     QString zoomSpec;
     QString labelSpec;
@@ -2761,6 +2860,10 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--slot-select=")) {
+            slotSelectSpec = a.mid(QString("--slot-select=").size());
+        } else if (a == "--slot-select" && i + 1 < argc) {
+            slotSelectSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--pane=")) {
             paneSpec = a.mid(QString("--pane=").size());
         } else if (a == "--pane" && i + 1 < argc) {
@@ -2817,6 +2920,8 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!slotSelectSpec.isEmpty()) {
+                probe.write(QString("slot-select\t" + slotSelectSpec).toUtf8());
             } else if (!paneSpec.isEmpty()) {
                 probe.write(QString("pane\t" + paneSpec).toUtf8());
             } else if (!slotStateSpec.isEmpty()) {
@@ -2887,6 +2992,8 @@ int main(int argc, char **argv)
         w.openSlotState(slotStateSpec);
     else if (!paneSpec.isEmpty())
         w.openPane(paneSpec);
+    else if (!slotSelectSpec.isEmpty())
+        w.selectSlot(slotSelectSpec);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())

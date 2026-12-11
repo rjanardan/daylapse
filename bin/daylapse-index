@@ -976,6 +976,27 @@ def cmd_slot(args) -> int:
         print(f"no entry #{slot_id}", file=sys.stderr)
         return 1
 
+    if action == "move":
+        if len(args.rest) < 2:
+            print("slot move needs an id and minutes, e.g. slot move 4 -15", file=sys.stderr)
+            return 2
+        try:
+            shift = int(args.rest[1])
+        except ValueError:
+            print("minutes must be a whole number", file=sys.stderr)
+            return 2
+        base, end_of_day = day_bounds(row["day"])
+        span = row["end"] - row["start"]
+        latest = max(base, end_of_day - span)      # the block must stay inside its day
+        start = min(max(base, row["start"] + shift * 60), latest)
+        con.execute(
+            "UPDATE slots SET start = ?, end = ?, updated = ? WHERE id = ?",
+            (start, start + span, int(time.time()), slot_id),
+        )
+        con.commit()
+        print(f"#{slot_id} moved to {fmt_hm(start)}–{fmt_hm(start + span)}")
+        return 0
+
     if action in ("done", "undone", "missed", "miss", "state"):
         if action == "done":
             state = "done"
@@ -1424,7 +1445,7 @@ def main() -> int:
     psl = sub.add_parser("slot", help="planner entries for a block of time")
     psl.add_argument("action",
                      choices=["add", "ls", "done", "undone", "missed", "miss", "state",
-                              "rm", "edit"])
+                              "move", "rm", "edit"])
     psl.add_argument("rest", nargs="*")
     psl.add_argument("--day")
     psl.add_argument("--since")
