@@ -1108,6 +1108,20 @@ protected:
                     return;
                 }
             }
+            // Ctrl+D on the selection, so a block can be marked done or planned
+            // without the mouse; inside the editor the same chord exists already.
+            if (e->key() == Qt::Key_D && (e->modifiers() & Qt::ControlModifier)) {
+                if (const SlotItem *hit = slotById(selectedSlot_)) {
+                    const QString next = hit->state == QStringLiteral("done")
+                                             ? QStringLiteral("planned")
+                                             : QStringLiteral("done");
+                    if (onSlotState) {
+                        onSlotState(selectedSlot_, next);
+                        e->accept();
+                        return;
+                    }
+                }
+            }
             if (e->key() == Qt::Key_Escape) {
                 selectedSlot_ = -1;
                 update();
@@ -1149,6 +1163,15 @@ private:
             }
         }
         return base + ((t - base) / kSlotSecs) * kSlotSecs;
+    }
+
+    const SlotItem *slotById(int id) const
+    {
+        for (const RibbonDay &d : days_)
+            for (const SlotItem &slot : d.plans)
+                if (slot.id == id)
+                    return &slot;
+        return nullptr;
     }
 
     const SlotItem *slotAt(int x) const
