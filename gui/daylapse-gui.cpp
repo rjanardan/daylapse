@@ -115,6 +115,22 @@ QString ipcSocketPath()
 
 // The frames column can be dragged between these; the value is remembered in
 // gui.ini because it is a layout preference, not a capture setting.
+// One idiom for the small controls: a hairline border is the cheapest cue that
+// something is pressable.
+QString cueStyle()
+{
+    return QStringLiteral(
+        "QPushButton {"
+        "  border: 1px solid palette(mid);"
+        "  border-radius: 4px;"
+        "  padding: 0px 8px;"
+        "  background: palette(button);"
+        "}"
+        "QPushButton:hover { border-color: palette(highlight); }"
+        "QPushButton:pressed { background: palette(midlight); }"
+        "QPushButton:focus { border-color: palette(highlight); }");
+}
+
 constexpr int kFramesMin = 320;
 constexpr int kFramesMax = 760;
 constexpr int kFramesDefault = 470;
@@ -359,7 +375,84 @@ public:
     bool hasFrame() const { return !image_.isNull(); }
     QString path() const { return path_; }
 
+    // 1.0 is "fit the pane"; below that the frame is drawn smaller than the pane,
+    // above it the image is clipped and drag pans around it.
+    void setZoom(double z)
+    {
+        zoom_ = qBound(0.5, z, 4.0);
+        if (zoom_ <= 1.0)
+            pan_ = QPoint();
+        setCursor(zoom_ > 1.0 ? Qt::OpenHandCursor : Qt::ArrowCursor);
+        update();
+    }
+    double zoom() const { return zoom_; }
+
+    // Debug-only: post the press, move and release a drag would deliver, so the pan
+    // path can be exercised where synthetic pointer input is discarded.
+    void probeDrag(int dx, int dy)
+    {
+        if (zoom_ <= 1.0)
+            zoom_ = 1.25;
+        const QPoint c(width() / 2, height() / 2);
+        const QPoint m = c - QPoint(dx, dy);
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(c), QPointF(c),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(this, &press);
+        QMouseEvent move(QEvent::MouseMove, QPointF(m), QPointF(m),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(this, &move);
+        QMouseEvent rel(QEvent::MouseButtonRelease, QPointF(m), QPointF(m),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(this, &rel);
+        repaint();      // paint clamps pan_, so read it after one
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "preview pan: %d,%d at zoom %.2f (size %dx%d)\n",
+                    pan_.x(), pan_.y(), zoom_, width(), height());
+    }
+
 protected:
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        if (e->button() == Qt::LeftButton && zoom_ > 1.0) {
+            dragging_ = true;
+            dragFrom_ = e->pos();
+            panAtDrag_ = pan_;
+            setCursor(Qt::ClosedHandCursor);
+            return;
+        }
+        QWidget::mousePressEvent(e);
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (!dragging_) {
+            QWidget::mouseMoveEvent(e);
+            return;
+        }
+        pan_ = panAtDrag_ - (e->pos() - dragFrom_);
+        update();
+    }
+
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (dragging_ && e->button() == Qt::LeftButton) {
+            dragging_ = false;
+            setCursor(Qt::OpenHandCursor);
+            return;
+        }
+        QWidget::mouseReleaseEvent(e);
+    }
+
+    void wheelEvent(QWheelEvent *e) override
+    {
+        if (!(e->modifiers() & Qt::ControlModifier)) {
+            QWidget::wheelEvent(e);
+            return;
+        }
+        setZoom(zoom_ * (e->angleDelta().y() > 0 ? 1.25 : 1.0 / 1.25));
+        e->accept();
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
@@ -373,17 +466,33 @@ protected:
             p.drawText(rect(), Qt::AlignCenter, caption_);
             return;
         }
-        const QSize scaled = image_.size().scaled(area.size(), Qt::KeepAspectRatio);
-        const QImage shown = image_.scaled(scaled, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        const QPoint at(area.x() + (area.width() - shown.width()) / 2,
-                        area.y() + (area.height() - shown.height()) / 2);
+        const QSize fit = image_.size().scaled(area.size(), Qt::KeepAspectRatio);
+        const QSize want(qMax(1, int(fit.width() * zoom_)), qMax(1, int(fit.height() * zoom_)));
+        const QImage shown = image_.scaled(want, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QPoint at;
+        if (want.width() <= area.width() && want.height() <= area.height()) {
+            at = QPoint(area.x() + (area.width() - want.width()) / 2,
+                        area.y() + (area.height() - want.height()) / 2);
+            pan_ = QPoint();
+        } else {
+            const int maxX = qMax(0, want.width() - area.width());
+            const int maxY = qMax(0, want.height() - area.height());
+            pan_.setX(qBound(0, pan_.x(), maxX));
+            pan_.setY(qBound(0, pan_.y(), maxY));
+            at = QPoint(area.x() - pan_.x(), area.y() - pan_.y());
+        }
+        p.setClipRect(area);
         p.drawImage(at, shown);
+        p.setClipping(false);
 
         p.setPen(palette().color(QPalette::WindowText));
         // A day summary can be a paragraph; the caption stays one line and elides.
         const QRect cap(6, height() - captionH, width() - 12, captionH);
+        QString text = caption_;
+        if (!qFuzzyCompare(zoom_, 1.0))
+            text += QString(QString::fromUtf8("  ·  %1%")).arg(int(qRound(zoom_ * 100)));
         p.drawText(cap, Qt::AlignCenter,
-                   QFontMetrics(font()).elidedText(caption_, Qt::ElideRight, cap.width()));
+                   QFontMetrics(font()).elidedText(text, Qt::ElideRight, cap.width()));
     }
 
     void mouseDoubleClickEvent(QMouseEvent *) override
@@ -402,6 +511,11 @@ private:
     QImage image_;
     QString path_;
     QString caption_ = "Select a frame";
+    double zoom_ = 1.0;
+    QPoint pan_;
+    QPoint panAtDrag_;
+    QPoint dragFrom_;
+    bool dragging_ = false;
 };
 
 // ---------------------------------------------------------------- timeline ---
@@ -1283,8 +1397,40 @@ public:
         auto *previewTitle = new QLabel("Preview", this);
         previewTitle->setStyleSheet("font-weight: 600;");
         preview_ = new FramePreview(this);
-        previewLay->addWidget(previewTitle);
+
+        auto *previewHead = new QHBoxLayout;
+        previewHead->setContentsMargins(0, 0, 0, 0);
+        previewHead->setSpacing(4);
+        previewHead->addWidget(previewTitle, 0, Qt::AlignVCenter);
+        previewHead->addStretch(1);
+        auto *zoomOutBtn = new QPushButton(QString::fromUtf8("\u2212"), this);
+        zoomOutBtn->setToolTip("Zoom out (Ctrl+wheel on the image)");
+        auto *zoomFitBtn = new QPushButton("Fit", this);
+        zoomFitBtn->setToolTip("Fit the frame to the pane");
+        auto *zoomInBtn = new QPushButton("+", this);
+        zoomInBtn->setToolTip("Zoom in (Ctrl+wheel on the image)");
+        for (QPushButton *b : {zoomOutBtn, zoomFitBtn, zoomInBtn}) {
+            b->setFixedHeight(22);
+            b->setStyleSheet(cueStyle());
+            previewHead->addWidget(b, 0, Qt::AlignVCenter);
+        }
+        zoomOutBtn->setFixedWidth(26);
+        zoomInBtn->setFixedWidth(26);
+        previewLay->addLayout(previewHead);
         previewLay->addWidget(preview_, 1);
+
+        connect(zoomInBtn, &QPushButton::clicked, this, [this] {
+            preview_->setZoom(preview_->zoom() * 1.25);
+            statusBar()->showMessage(QString("preview %1%").arg(int(qRound(preview_->zoom() * 100))), 2000);
+        });
+        connect(zoomOutBtn, &QPushButton::clicked, this, [this] {
+            preview_->setZoom(preview_->zoom() / 1.25);
+            statusBar()->showMessage(QString("preview %1%").arg(int(qRound(preview_->zoom() * 100))), 2000);
+        });
+        connect(zoomFitBtn, &QPushButton::clicked, this, [this] {
+            preview_->setZoom(1.0);
+            statusBar()->showMessage("preview fitted", 2000);
+        });
 
         // There is no separate note box: the row's own text carries the words,
         // a long sentence or a "- [ ] task", and the preview keeps the height.
@@ -1333,16 +1479,7 @@ public:
             b->setFlat(false);
             b->setFixedHeight(22);
             b->setMinimumWidth(b == outBtn || b == inBtn ? 26 : 0);
-            b->setStyleSheet(
-                "QPushButton {"
-                "  border: 1px solid palette(mid);"
-                "  border-radius: 4px;"
-                "  padding: 0px 8px;"
-                "  background: palette(button);"
-                "}"
-                "QPushButton:hover { border-color: palette(highlight); }"
-                "QPushButton:pressed { background: palette(midlight); }"
-                "QPushButton:focus { border-color: palette(highlight); }");
+            b->setStyleSheet(cueStyle());
             ribbonBar->addWidget(b, 0);
         }
         todayBtn->setToolTip("Today, 00:00 to 24:00 across the window");
@@ -1453,6 +1590,9 @@ public:
                     else if (cmd == "label-edit") {
                         if (auto *it = framesList_->currentItem())
                             startLabelEdit(it);
+                    }
+                    else if (cmd.startsWith("preview-drag\t")) {
+                        probePreviewDrag(cmd.mid(QString("preview-drag\t").size()));
                     }
                     else if (cmd.startsWith("ribbon-click\t")) {
                         probeRibbon(cmd.mid(QString("ribbon-click\t").size()), false);
@@ -1639,6 +1779,7 @@ public:
     void framesWidth(const QString &spec) { setFramesWidth(spec.trimmed().toInt()); }
     void ribbonClick(const QString &spec) { probeRibbon(spec, false); }
     void ribbonDblClick(const QString &spec) { probeRibbon(spec, true); }
+    void previewDrag(const QString &spec) { probePreviewDrag(spec); }
     void openDay(const QString &day) { showDay(day.trimmed()); }
 
     // Debug-only entry point for the select-versus-edit split.
@@ -1654,6 +1795,19 @@ public:
             return;
         const qint64 t = viewMidnight() + (m.captured(1).toInt() * 60 + m.captured(2).toInt()) * 60;
         ribbon_->probeClick(t, dbl);
+    }
+
+    // Debug-only: exercise the preview's pan path.
+    void probePreviewDrag(const QString &spec)
+    {
+        if (!qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
+            statusBar()->showMessage("--preview-drag needs DAYLAPSE_GUI_DEBUG=1", 4000);
+            return;
+        }
+        const QStringList parts = spec.split(',');
+        if (parts.size() != 2)
+            return;
+        preview_->probeDrag(parts.at(0).trimmed().toInt(), parts.at(1).trimmed().toInt());
     }
 
     void setFramesWidth(int w)
@@ -3135,6 +3289,7 @@ int main(int argc, char **argv)
     QString daySpec;
     QString framesWidthSpec;
     QString ribbonClickSpec;
+    QString previewDragSpec;
     bool ribbonClickDbl = false;
     QString zoomSpec;
     QString labelSpec;
@@ -3160,6 +3315,8 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--preview-drag=")) {
+            previewDragSpec = a.mid(QString("--preview-drag=").size());
         } else if (a.startsWith("--ribbon-click=")) {
             ribbonClickSpec = a.mid(QString("--ribbon-click=").size());
         } else if (a.startsWith("--ribbon-dclick=")) {
@@ -3233,6 +3390,8 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!previewDragSpec.isEmpty()) {
+                probe.write(QString("preview-drag\t" + previewDragSpec).toUtf8());
             } else if (!ribbonClickSpec.isEmpty()) {
                 probe.write(QString(ribbonClickDbl ? "ribbon-dclick\t" : "ribbon-click\t")
                             .toUtf8() + ribbonClickSpec.toUtf8());
@@ -3320,6 +3479,8 @@ int main(int argc, char **argv)
         w.setFramesWidth(framesWidthSpec.toInt());
     else if (!ribbonClickSpec.isEmpty())
         w.probeRibbon(ribbonClickSpec, ribbonClickDbl);
+    else if (!previewDragSpec.isEmpty())
+        w.probePreviewDrag(previewDragSpec);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())
