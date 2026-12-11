@@ -107,6 +107,7 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse todo add "text"`, `daylapse todo done N` | tasks; `- [ ] text` in a note does the same |
 | `daylapse todos [--all]` | open tasks |
 | `daylapse export [YYYY-MM-DD]` | write the day's markdown log |
+| `daylapse collage [YYYY-MM-DD]` | nine distinctive frames of the day in one labelled image |
 | `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
@@ -169,6 +170,22 @@ The export is the bridge to a real journal: frontmatter, the day note, the tasks
 
 Tasks are strings, deduplicated by text. Deleting the `- [ ]` line from a note does not delete the task; close it with `todo done` instead. Notes match search too, so a phrase you wrote is findable even when no screen ever showed it.
 
+## The day collage
+
+One image, nine moments, so a day can be looked at instead of scrubbed:
+
+```
+daylapse collage            # today          → ~/Videos/daylapse/collages/2026-12-11.png
+daylapse collage 2026-12-10 --cells 12 --cols 4 --width 800
+daylapse collage 2026-12-10 --list     # the picks, no image
+```
+
+Selection uses the 16×16 fingerprints already in the database, in three steps: runs of an unchanged screen collapse to one moment, the day splits into equal-count ninths, and each ninth contributes the frame that looks least like the frames already chosen. A tie-break prefers a window or site that has no cell yet, so a varied day does not return nine photographs of the same browser tab. A day genuinely spent in one window will produce nine views of that window, which is the honest answer.
+
+The result is a 3×3 grid with the capture time and the site or window title burned into each cell, and a header carrying the day, the frame count and the span. It takes about 2 s for a 363-frame day.
+
+Two ImageMagick traps, both handled in the script and worth knowing if you port it: version 7 needs `magick`/`magick montage` where version 6 used `convert`/`montage`, and `-annotate` silently draws nothing when the default font cannot be loaded — the script passes a real font file it finds on the system instead of a font name.
+
 ## Configuration
 
 Four layers, each one overriding the one before:
@@ -215,7 +232,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 ```
 ┌─ Capturing ──────────────── 60 s interval · newest just now ──── Interval [60 s] ┐
 │ [Start] [Pause] [Stop]                                                            │
-│ Frames: ~/Videos/daylapse/frames  [Frames folder] [Tasks (3)] [2026-12-11 ▾]      │
+│ Frames: ~/Videos/daylapse/frames  [Frames folder] [Collage] [2026-12-11 ▾]         │
 │ Search: [ when did I…                    ]              [Search]                  │
 ├───────────────────────┬──────────────────────────────────────────────────────────┤
 │ Frames today    All ✎ │ Preview                                                  │
@@ -236,7 +253,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, the age of the newest frame and the grabber in use.
 - **Transport row** — Start, Pause, Stop. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down. The frame count for the day lives in the frames header and the day selector.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
-- **Folder row** — the frames path, a button that opens the frames directory, **Tasks (N)** with the open count, and a day selector for browsing earlier days.
+- **Folder row** — the frames path, a button that opens the frames directory, **Collage** for the current day, **Tasks (N)** with the open count, and a day selector for browsing earlier days.
 - **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
 - **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; double-click opens the file.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and title. Double-click opens the full image.

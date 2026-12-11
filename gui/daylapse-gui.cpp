@@ -18,6 +18,7 @@
 #include <QRegularExpression>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QThread>
 #include <QImage>
 #include <QMouseEvent>
 #include <QJsonArray>
@@ -600,7 +601,9 @@ public:
         folderRow->addWidget(new QLabel("Frames:", this));
         folderRow->addWidget(framesPath_, 1);
         folderRow->addWidget(openFrames);
-        folderRow->addWidget(tasksBtn_, 0);
+        collageBtn_ = new QPushButton(QIcon::fromTheme("image-x-generic"), "Collage", this);
+        collageBtn_->setToolTip("Nine distinctive frames of this day in one image, to annotate as a summary");
+        folderRow->addWidget(collageBtn_, 0);
         folderRow->addWidget(dayCombo_, 0);
         outer->addLayout(folderRow);
 
@@ -742,6 +745,7 @@ public:
                     else if (cmd == "quit") qApp->quit();
                     else if (cmd == "clear") clearSearch();
                     else if (cmd == "tasks") showTasks();
+                    else if (cmd == "collage") showCollage();
                     else if (cmd.startsWith("search\t")) {
                         searchEdit_->setText(cmd.mid(QString("search\t").size()));
                         runSearch();
@@ -765,6 +769,7 @@ public:
         connect(actFrames_, &QAction::triggered, this, [this] { openPath(framesDir()); });
         connect(actTasks_, &QAction::triggered, this, [this] { showTasks(); });
         connect(tasksBtn_, &QPushButton::clicked, this, [this] { showTasks(); });
+        connect(collageBtn_, &QPushButton::clicked, this, [this] { showCollage(); });
         connect(openFrames, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
@@ -871,6 +876,7 @@ public:
     }
 
     void openTasks() { showTasks(); }
+    void openCollage() { showCollage(); }
 
     // Same code paths the buttons and tray menu call, reachable headlessly:
     //   daylapse-gui --action=start|pause|resume|stop
@@ -1370,6 +1376,21 @@ private:
             refreshFrames(true);
     }
 
+    void showCollage()
+    {
+        const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
+        statusBar()->showMessage(QString("building the collage for %1…").arg(day));
+        QCoreApplication::processEvents();
+        const QString out = run(QString("daylapse collage %1").arg(day), 60000);
+        const QString path = out.section('\n', 0, 0).trimmed();
+        if (path.isEmpty() || !QFileInfo::exists(path)) {
+            statusBar()->showMessage("collage failed — is ImageMagick installed?", 8000);
+            return;
+        }
+        statusBar()->showMessage(QString("collage: %1").arg(path), 6000);
+        openPath(path);
+    }
+
     void showTasks()
     {
         const QString json = run("daylapse-index todos --json", 6000);
@@ -1516,6 +1537,7 @@ private:
     QPushButton *filterAll_ = nullptr;
     QPushButton *filterNotes_ = nullptr;
     QPushButton *tasksBtn_ = nullptr;
+    QPushButton *collageBtn_ = nullptr;
     QHash<QString, QStringList> frameMeta_;   // path -> label, url, note, changed
     QString dayNote_;
     QString metaDay_;                         // which day frameMeta_ describes
@@ -1559,10 +1581,13 @@ int main(int argc, char **argv)
     QString searchText;
     bool searchGiven = false;
     bool wantTasks = false;
+    bool wantCollage = false;
     for (int i = 1; i < argc; ++i) {
         const QString a = QString::fromUtf8(argv[i]);
         if (a == "--tasks") {
             wantTasks = true;
+        } else if (a == "--collage") {
+            wantCollage = true;
         } else if (a.startsWith("--search=")) {
             searchGiven = true;
             searchText = a.mid(QString("--search=").size());
@@ -1577,13 +1602,27 @@ int main(int argc, char **argv)
     if (!headless) {
         trace("connecting to running instance");
         QLocalSocket probe;
-        probe.connectToServer(ipcSocketPath());
-        trace("connect attempted");
-        if (probe.waitForConnected(300)) {
+        // A launcher that arrives while the panel is still constructing, or just
+        // after one was killed (the socket file survives a SIGKILL), must not
+        // steal the role: retry briefly before deciding nobody is home.
+        bool connected = false;
+        for (int attempt = 0; attempt < 8 && !connected; ++attempt) {
+            probe.connectToServer(ipcSocketPath());
+            trace("connect attempted");
+            connected = probe.waitForConnected(400);
+            if (!connected) {
+                probe.abort();
+                QThread::msleep(250);
+            }
+        }
+        if (connected) {
             const bool askHide = argc > 1 && QString::fromUtf8(argv[1]) == "--hidden";
             if (wantTasks) {
                 trace("sending tasks");
                 probe.write("tasks");
+            } else if (wantCollage) {
+                trace("sending collage");
+                probe.write("collage");
             } else if (searchGiven && searchText.isEmpty()) {
                 trace("sending clear");
                 probe.write("clear");
@@ -1622,6 +1661,8 @@ int main(int argc, char **argv)
         w.searchFor(searchText);
     else if (wantTasks)
         w.openTasks();
+    else if (wantCollage)
+        w.openCollage();
     else if (argc > 1 && QString(argv[1]) == "--hidden")
         w.hide();
     else

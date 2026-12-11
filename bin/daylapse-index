@@ -23,9 +23,11 @@ import argparse
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 
@@ -856,6 +858,261 @@ def cmd_export(args) -> int:
     return 0
 
 
+def im() -> str:
+    """ImageMagick 7 puts everything under `magick`; version 6 keeps the tools apart."""
+    return "magick" if shutil.which("magick") else ""
+
+
+def im_tool(name: str) -> list[str]:
+    """`im_tool('montage')` -> ['magick', 'montage'] on v7, ['montage'] on v6."""
+    if im():
+        return [im(), name]
+    path = shutil.which(name)
+    return [path] if path else []
+
+
+def im_convert() -> list[str]:
+    """How to run a plain convert: `magick` alone on v7, `convert` on v6."""
+    return [im()] if im() else ([shutil.which("convert")] if shutil.which("convert") else [])
+
+
+FONT_CANDIDATES = [
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/Library/Fonts/Arial.ttf",
+    "C:/Windows/Fonts/segoeui.ttf",
+]
+
+
+def font_args() -> list[str]:
+    """ImageMagick's builtin font names break on this box ("unable to read font
+    `DejaVu-Sans'"), and without a font every -annotate draws nothing and exits
+    0. Always pass a real file when one exists."""
+    for path in FONT_CANDIDATES:
+        if os.path.exists(path):
+            return ["-font", path]
+    return []
+
+
+def tidy(text: str, limit: int = 44) -> str:
+    """Strip OCR debris from a strip title: single letters, vowelless blobs and
+    the file-manager columns that OCR reads as words."""
+    words = [w for w in re.split(r"\s+", NOISE_RE.sub(" ", text or "")) if w]
+    keep = [
+        w for w in words
+        if len(w) >= 3 and (re.search(r"[aeiouyAEIOUY]", w) or re.search(r"\d{3}", w))
+    ]
+    if len(keep) < 2:
+        return ""
+    out = " ".join(keep)
+    return out[:limit].rstrip(" -·,")
+
+
+def site_label(url: str) -> str:
+    return site_of(url or "")
+
+
+def caption_label(row) -> str:
+    """Site first, then the tidied title, then the application: on old days the
+    strip OCR is noise, and a wrong caption is worse than a short one."""
+    site = site_label(row["url"])
+    title = tidy(row["title"] or "")
+    app = (row["app"] or "").split(".")[-1]
+    parts = [p for p in (site, title) if p]
+    if parts:
+        return " · ".join(parts)
+    return app
+
+
+def frame_identity(row) -> str:
+    """What screen this is, coarsely: the application, else the site, else the
+    first words of the title. Used to keep a collage from returning nine
+    photos of the same window when the day had variety."""
+    app = (row["app"] or "").split(".")[-1]
+    site = site_label(row["url"])
+    title = tidy(row["title"] or "", 30)
+    return app or site or " ".join(title.split()[:3])
+
+
+def pick_distinct(rows: list[sqlite3.Row], cells: int) -> list[sqlite3.Row]:
+    """One frame from each ninth of the day, choosing the one that looks least
+    like the frames already picked.
+
+    Two reasons for the shape of this: a plain "most different" search returns
+    nine variations of the same two or three screens, and a plain "every ninth
+    frame" returns nine near-identical editor windows. Bucketing protects the
+    time span, farthest-point scoring protects the variety, and the identity
+    tie-break keeps a browser tab from filling every cell of a varied day."""
+    frames = [r for r in rows if r["fp"]]
+    if not frames:
+        return []
+    # Collapse runs of an unchanged screen: the same window for 20 minutes is
+    # one moment, not twenty.
+    kept = []
+    for r in frames:
+        if kept and mean_diff(kept[-1]["fp"], r["fp"]) < 2.0:
+            continue
+        kept.append(r)
+    if len(kept) <= cells:
+        return kept
+
+    step = len(kept) / cells
+    picks: list[sqlite3.Row] = []
+    for i in range(cells):
+        group = kept[int(i * step):int((i + 1) * step)] or [kept[-1]]
+        seen = {frame_identity(p) for p in picks if frame_identity(p)}
+        # Prefer a screen nobody has been given a cell yet; fall back to the
+        # whole bucket when every candidate is the same window.
+        fresh = [r for r in group if frame_identity(r) not in seen] or group
+        best, best_score = fresh[0], -1.0
+        for r in fresh:
+            score = (
+                min(mean_diff(r["fp"], p["fp"]) for p in picks) if picks else 1.0
+            )
+            if score > best_score:
+                best, best_score = r, score
+        picks.append(best)
+    return picks
+
+
+def text_width(text: str, pointsize: int) -> int:
+    """Measure rendered width so a caption can be elided instead of clipped."""
+    args = im_convert() + [*font_args(), "-pointsize", str(pointsize),
+                           f"label:{text}", "-format", "%w", "info:"]
+    out = run_bytes(args)
+    try:
+        return int(out.strip() or 0)
+    except ValueError:
+        return 0
+
+
+def fit_caption(time_str: str, label: str, width: int, pointsize: int) -> str:
+    """`12:10  site · title`, shortened with an ellipsis until it fits the cell."""
+    budget = width - 28
+    cap = f"{time_str}  {label}".strip()
+    if not label:
+        return time_str
+    while cap and text_width(cap, pointsize) > budget:
+        label = label[:-1]
+        cap = f"{time_str}  {label.rstrip(' ·,-')}…" if label else time_str
+    return cap
+
+
+def cmd_collage(args) -> int:
+    """Nine distinctive frames of a day, stacked into one image to annotate."""
+    con = db(create=os.path.exists(DB_PATH))
+    day = args.day or datetime.now().strftime("%Y-%m-%d")
+    rows = con.execute(
+        "SELECT path, epoch, app, title, url, fp, changed FROM frames"
+        " WHERE day = ? ORDER BY epoch",
+        (day,),
+    ).fetchall()
+    if not rows:
+        print(f"no indexed frames for {day} — run: daylapse index --day {day}", file=sys.stderr)
+        return 1
+
+    picks = pick_distinct(rows, args.cells)
+    stamps = []
+    for r in picks:
+        stamps.append(
+            {
+                "epoch": r["epoch"],
+                "time": datetime.fromtimestamp(r["epoch"]).strftime("%H:%M"),
+                "path": r["path"],
+                "label": caption_label(r),
+            }
+        )
+    if args.list or args.json:
+        if args.json:
+            print(json.dumps({"day": day, "frames": len(rows), "picks": stamps}, indent=2))
+        else:
+            for s in stamps:
+                print(f"{s['time']}  {s['label']}")
+        return 0
+
+    tools = im_tool("montage")
+    if not tools:
+        print("ImageMagick not found (need `magick` or `montage`)", file=sys.stderr)
+        return 1
+
+    out = args.out or os.path.join(
+        os.path.dirname(os.path.abspath(args.dir or FRAMES_DEFAULT)),
+        "collages",
+        f"{day}.png",
+    )
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+
+    cols = max(1, args.cols)
+    cell_w = max(160, args.width)
+    cell_h = int(cell_w * 9 / 16)          # 16:9, as screens actually are
+    with tempfile.TemporaryDirectory(prefix="daylapse-collage-") as tmp:
+        cells = []
+        pointsize = max(12, cell_w // 30)
+        for i, s in enumerate(stamps):
+            caption = fit_caption(s["time"], s["label"], cell_w, pointsize).replace("%", "%%")
+            cell = os.path.join(tmp, f"cell{i}.png")
+            subprocess.run(
+                im_convert() + [
+                    s["path"],
+                    "-resize", f"{cell_w}x{cell_h}^",
+                    "-gravity", "center", "-extent", f"{cell_w}x{cell_h}",
+                    *font_args(),
+                    "-fill", "#f0f0f0", "-undercolor", "#000000b0",
+                    "-pointsize", str(pointsize),
+                    "-gravity", "southwest", "-annotate", "+12+10", caption,
+                    cell,
+                ],
+                check=False,
+            )
+            if os.path.exists(cell):
+                cells.append(cell)
+        if not cells:
+            print("could not render any cell — is ImageMagick able to read JPEG?", file=sys.stderr)
+            return 1
+
+        grid = os.path.join(tmp, "grid.png")
+        subprocess.run(
+            tools + ["-background", "#0b0b0b", "-tile", f"{cols}x",
+                     "-geometry", "+10+10", *cells, grid],
+            check=False,
+        )
+
+        first = datetime.fromtimestamp(rows[0]["epoch"]).strftime("%H:%M")
+        last = datetime.fromtimestamp(rows[-1]["epoch"]).strftime("%H:%M")
+        header = os.path.join(tmp, "header.png")
+        grid_w = 0
+        out_w = run_bytes(im_convert() + [grid, "-format", "%w", "info:"]).strip()
+        grid_w = int(out_w or 0) or (cols * (cell_w + 20) + 20)
+        subprocess.run(
+            im_convert() + [
+                "-size", f"{grid_w}x64", "xc:#0b0b0b",
+                *font_args(), "-fill", "#f5f5f5",
+                "-pointsize", "34", "-gravity", "west",
+                "-annotate", "+20+0",
+                f"{day}   ·   {len(rows)} frames   ·   {first}–{last}",
+                header,
+            ],
+            check=False,
+        )
+        subprocess.run(
+            im_convert() + [header, grid, "-background", "#0b0b0b",
+                            "-gravity", "center", "-append", out],
+            check=False,
+        )
+
+    if not os.path.exists(out):
+        print("collage not written", file=sys.stderr)
+        return 1
+    print(out)
+    for s in stamps:
+        print(f"  {s['time']}  {s['label'][:70]}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="daylapse-index", add_help=True)
     sub = ap.add_subparsers(dest="cmd")
@@ -917,7 +1174,21 @@ def main() -> int:
     pm.add_argument("--day")
     pm.set_defaults(func=cmd_meta)
 
+    pc = sub.add_parser("collage", help="nine distinctive frames of a day in one image")
+    pc.add_argument("day", nargs="?")
+    pc.add_argument("--day", dest="day_opt")
+    pc.add_argument("--dir")
+    pc.add_argument("--out")
+    pc.add_argument("--cells", type=int, default=9)
+    pc.add_argument("--cols", type=int, default=3)
+    pc.add_argument("--width", type=int, default=640, help="cell width in pixels")
+    pc.add_argument("--list", action="store_true", help="print the picks, build nothing")
+    pc.add_argument("--json", action="store_true")
+    pc.set_defaults(func=cmd_collage)
+
     args = ap.parse_args()
+    if getattr(args, "day_opt", None) and not getattr(args, "day", None):
+        args.day = args.day_opt
     if not getattr(args, "func", None):
         ap.print_help()
         return 2

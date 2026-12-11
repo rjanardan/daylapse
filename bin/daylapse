@@ -13,6 +13,7 @@
 #   daylapse todo add "text" | daylapse todo done N              tasks ("- [ ] text" in a note also works)
 #   daylapse todos [--all]                                       open tasks
 #   daylapse export [YYYY-MM-DD] [--out PATH]                    one markdown file for the day
+#   daylapse collage [YYYY-MM-DD] [--cols N] [--width PX]         nine distinctive frames in one image
 #   daylapse status                                              frames today, newest age, disk use
 #   daylapse doctor                                              check this session before capturing
 #   daylapse size                                                per-day disk use
@@ -412,6 +413,11 @@ case "${1:-help}" in
     shift
     [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
     exec "$INDEX" note "$@"
+    ;;
+  collage)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" collage --dir "$ROOT" "$@"
     ;;
   notes)
     shift
