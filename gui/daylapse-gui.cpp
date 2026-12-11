@@ -1689,7 +1689,12 @@ public:
             searchEdit_->setFocus();
             searchEdit_->selectAll();
         });
-        new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] {
+        // Scoped to the search box on purpose. A window-wide Escape shortcut is
+        // handled before the focused widget's key events, so it swallowed Escape
+        // inside the inline editors and the text was committed on focus-out.
+        auto *escShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), searchEdit_);
+        escShortcut->setContext(Qt::WidgetShortcut);
+        connect(escShortcut, &QShortcut::activated, this, [this] {
             if (searchMode_)
                 clearSearch();
         });
@@ -1944,6 +1949,8 @@ protected:
             if (ev->type() == QEvent::KeyPress) {
                 auto *k = static_cast<QKeyEvent *>(ev);
                 if (k->key() == Qt::Key_Escape) {
+                    if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                        fprintf(stderr, "slot editor esc: cancelled\n");
                     slotCancelled_ = true;   // set before hiding: hide() fires FocusOut
                     slotEdit_->hide();       // and FocusOut would otherwise commit
                     slotEdit_->clearFocus();
