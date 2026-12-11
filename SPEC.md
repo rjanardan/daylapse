@@ -570,6 +570,18 @@ drawn smaller and centred. `Ctrl+wheel` zooms. The caption appends the percentag
 not fitted. **The pan is clamped in the paint**, not in the drag handler, so a runaway
 drag, a zoom change or a narrower pane can never leave the frame somewhere unreachable.
 
+Between the title and the zoom controls sits the transport: `⏮` (previous frame), `▶`/`⏸`
+(play/pause the day), `⏭` (next frame), and a speed button that cycles 1, 2, 4, 8, 16
+frames per second (default 4). The transport acts on the **frames list**, not on the
+preview directly: stepping moves the list's current row, and the preview, the caption and
+the ribbon playhead are all reactions to that one selection. Playing is a `QTimer` whose
+interval is `1000 / fps`; when the day runs out the timer stops and the button returns to
+`▶`. Pressing play while the last frame is current starts again from the first.
+
+While playing, the current row is centred in the list (`PositionAtCenter`, not
+`EnsureVisible` — at the bottom edge the list reads as something that happens to move
+rather than as a film), and the ribbon scrolls to keep the playhead inside its viewport.
+
 Double-click opens the original file with the desktop handler.
 
 ### 8.6 Ribbon and planner
@@ -648,6 +660,14 @@ These are the rules a user of this program has learned. Keep them.
    both panes so the row of buttons never slides sideways.
 8. **The panel never blocks on the indexer for long.** Every heavy call is a request to
    a local process, and the status bar says what is happening ("building … (2 of 3)").
+9. **Playback and hand-picking are two different pointers.** The solid highlight line on
+   the ribbon is where the person has moved to; while frames run, a **dotted** line with
+   its `HH:mm` chip shows where playback has reached. The amber line (the real clock) is
+   never replaced by either. One gesture, one reading: a person glancing at the ribbon
+   can tell "now", "what I am looking at" and "what is running" apart.
+10. **Everything that shows a frame follows the frame list.** Preview, caption and
+    playhead are reactions to the list's current row, so playback cannot drift away from
+    what is on screen.
 
 ---
 

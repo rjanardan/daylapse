@@ -659,6 +659,16 @@ public:
     std::function<void(int, int)> onSlotShift;                       // id, minutes
     std::function<void(int)> onSlotDelete;
     QString focusDay_;      // the day the panel has open: its 00 is labelled
+    qint64 playhead_ = 0;   // frame being played back, 0 = none
+    bool playing_ = false;
+
+public:
+    void setPlayhead(qint64 t, bool playing)
+    {
+        playhead_ = t;
+        playing_ = playing;
+        update();
+    }
     std::function<void(const QString &, qint64, qint64)> onSlotNew;
     std::function<void(qint64, qint64)> onHover;                     // cell start/end, 0 when none
     std::function<void(int)> onScrollBy;                             // pixels
@@ -869,7 +879,21 @@ protected:
             p.setPen(QPen(amber, 1));
             p.drawLine(nx, kPadTop, nx, rulerY + 10);
         }
-        if (selected_) {
+        if (playing_ && playhead_ > 0) {
+            // Playback gets its own line: dotted, in the ribbon's accent, with the
+            // time it has reached. The solid line is the frame picked by hand.
+            const int px = xFor(playhead_);
+            p.setPen(QPen(accent, 2, Qt::DotLine));
+            p.drawLine(px, kPadTop, px, rulerY + 10);
+            const QString hm = QDateTime::fromSecsSinceEpoch(playhead_).toString("HH:mm");
+            const int tw = QFontMetrics(tiny).horizontalAdvance(hm) + 8;
+            const int tx = qBound(0, px - tw / 2, width() - tw);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 225));
+            p.drawRoundedRect(QRectF(tx, rulerY + 1, tw, 13), 3, 3);
+            p.setPen(QColor(Qt::white));
+            p.drawText(QRectF(tx, rulerY + 1, tw, 13), Qt::AlignCenter, hm);
+        } else if (selected_) {
             const int sx = xFor(selected_);
             p.setPen(QPen(palette().color(QPalette::Highlight), 2));
             p.drawLine(sx, kPadTop, sx, rulerY + 10);
@@ -1436,6 +1460,27 @@ public:
         previewHead->setSpacing(4);
         previewHead->addWidget(previewTitle, 0, Qt::AlignVCenter);
         previewHead->addStretch(1);
+
+        // Transport, centred between the title and the zoom controls: step back,
+        // play/pause, step forward, then the speed it runs at.
+        prevBtn_ = new QPushButton(QIcon::fromTheme("media-skip-backward"), QString(), this);
+        prevBtn_->setToolTip("Previous frame");
+        playBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), QString(), this);
+        playBtn_->setToolTip("Play the day like a movie");
+        nextBtn_ = new QPushButton(QIcon::fromTheme("media-skip-forward"), QString(), this);
+        nextBtn_->setToolTip("Next frame");
+        speedBtn_ = new QPushButton("4 fps", this);
+        speedBtn_->setToolTip("Playback speed: click to cycle 1, 2, 4, 8, 16 frames per second");
+        for (QPushButton *b : {prevBtn_, playBtn_, nextBtn_, speedBtn_}) {
+            b->setFixedHeight(22);
+            b->setStyleSheet(cueStyle());
+            previewHead->addWidget(b, 0, Qt::AlignVCenter);
+        }
+        prevBtn_->setFixedWidth(28);
+        playBtn_->setFixedWidth(30);
+        nextBtn_->setFixedWidth(28);
+        speedBtn_->setFixedWidth(56);
+        previewHead->addStretch(1);
         auto *zoomOutBtn = new QPushButton(QString::fromUtf8("\u2212"), this);
         zoomOutBtn->setToolTip("Zoom out (Ctrl+wheel on the image)");
         auto *zoomFitBtn = new QPushButton("Fit", this);
@@ -1451,6 +1496,25 @@ public:
         zoomInBtn->setFixedWidth(26);
         previewLay->addLayout(previewHead);
         previewLay->addWidget(preview_, 1);
+
+        connect(prevBtn_, &QPushButton::clicked, this, [this] { stepFrame(-1); });
+        connect(nextBtn_, &QPushButton::clicked, this, [this] { stepFrame(1); });
+        connect(playBtn_, &QPushButton::clicked, this, [this] { togglePlayback(); });
+        connect(speedBtn_, &QPushButton::clicked, this, [this] {
+            static const double speeds[] = {1, 2, 4, 8, 16};
+            int i = 0;
+            for (int k = 0; k < 5; ++k)
+                if (qFuzzyCompare(speeds[k], playFps_))
+                    i = k;
+            setPlayFps(speeds[(i + 1) % 5]);
+        });
+
+        playTimer_ = new QTimer(this);
+        playTimer_->setInterval(int(1000 / playFps_));
+        connect(playTimer_, &QTimer::timeout, this, [this] {
+            if (!stepFrame(1))
+                stopPlayback();     // the day ran out
+        });
 
         connect(zoomInBtn, &QPushButton::clicked, this, [this] {
             preview_->setZoom(preview_->zoom() * 1.25);
@@ -2622,6 +2686,109 @@ private:
         return it ? it->data(Qt::UserRole).toString() : QString();
     }
 
+    // ---- playback -------------------------------------------------------------
+    // The frames list is the clock: stepping it moves the preview, the list
+    // selection and the ribbon playhead together, because they are all reactions
+    // to that one selection.
+    bool stepFrame(int delta)
+    {
+        if (pane_ != Pane::Frames || searchMode_ || framesList_->count() == 0)
+            return false;
+        int row = framesList_->currentRow();
+        if (row < 0)
+            row = delta > 0 ? -1 : framesList_->count();
+        const int next = row + delta;
+        if (next < 0 || next >= framesList_->count())
+            return false;
+        followTail_ = false;
+        framesList_->setCurrentRow(next);
+        // Centre the row being played: at the bottom edge it reads as a list that
+        // happens to move, not as a film.
+        framesList_->scrollToItem(framesList_->item(next), QAbstractItemView::PositionAtCenter);
+        if (playing_) {
+            // Keep the playhead on screen while the day runs past the window.
+            seekPlayheadIntoView(epochOfItem(framesList_->item(next)));
+        }
+        return true;
+    }
+
+    // A frame row's epoch comes from its own file name, so nothing has to be kept
+    // in step with the model: 20261211-164100.jpg.
+    qint64 epochOfItem(QListWidgetItem *it) const
+    {
+        if (!it)
+            return 0;
+        const QString name = QFileInfo(it->data(Qt::UserRole).toString()).completeBaseName();
+        const QDateTime dt = QDateTime::fromString(name, "yyyyMMdd-HHmmss");
+        return dt.isValid() ? dt.toSecsSinceEpoch() : 0;
+    }
+
+    void seekPlayheadIntoView(qint64 epoch)
+    {
+        if (!ribbonScroll_ || epoch <= 0)
+            return;
+        const int x = ribbon_->xFor(epoch);
+        const int left = ribbonScroll_->horizontalScrollBar()->value();
+        const int width = ribbonScroll_->viewport()->width();
+        if (x < left + 8 || x > left + width - 8)
+            centreOn(epoch);
+    }
+
+    void startPlayback()
+    {
+        if (pane_ != Pane::Frames || searchMode_ || framesList_->count() < 2)
+            return;
+        // Sitting at the end means "play it again"; anywhere else continues from
+        // where the day is.
+        if (framesList_->currentRow() < 0 || framesList_->currentRow() >= framesList_->count() - 1)
+            framesList_->setCurrentRow(0);
+        playing_ = true;
+        playBtn_->setIcon(QIcon::fromTheme("media-playback-pause"));
+        playBtn_->setToolTip("Pause");
+        playTimer_->start(int(1000 / playFps_));
+        statusBar()->showMessage(QString("playing at %1 fps").arg(playFps_), 2500);
+        syncPlayhead();
+    }
+
+    void stopPlayback()
+    {
+        playing_ = false;
+        if (playTimer_)
+            playTimer_->stop();
+        playBtn_->setIcon(QIcon::fromTheme("media-playback-start"));
+        playBtn_->setToolTip("Play the day like a movie");
+        syncPlayhead();
+    }
+
+    void togglePlayback()
+    {
+        if (playing_)
+            stopPlayback();
+        else
+            startPlayback();
+    }
+
+    void setPlayFps(double fps)
+    {
+        playFps_ = fps;
+        speedBtn_->setText(QString("%1 fps").arg(fps, 0, 'g', 2));
+        if (playTimer_) {
+            playTimer_->setInterval(int(1000 / fps));
+            if (playing_)
+                playTimer_->start(int(1000 / fps));
+        }
+    }
+
+    void syncPlayhead()
+    {
+        if (!ribbon_)
+            return;
+        qint64 epoch = 0;
+        if (pane_ == Pane::Frames && !searchMode_)
+            epoch = epochOfItem(framesList_->currentItem());
+        ribbon_->setPlayhead(playing_ ? epoch : 0, playing_);
+    }
+
     void showPreview(QListWidgetItem *item)
     {
         if (!item) {
@@ -2631,6 +2798,7 @@ private:
         const QString path = item->data(Qt::UserRole).toString();
         if (path.isEmpty())
             return;   // a search row for a day note has no frame of its own
+        syncPlayhead();
         if (pane_ == Pane::Collages) {
             const QString day = item->data(Qt::UserRole + 1).toString();
             if (item->data(Qt::UserRole).toString().isEmpty()) {
@@ -3301,6 +3469,13 @@ private:
     int filterMode_ = 0;                      // 0 = all frames, 1 = annotated only
     int openTasks_ = 0;
     FramePreview *preview_ = nullptr;
+    QTimer *playTimer_ = nullptr;
+    double playFps_ = 4.0;
+    bool playing_ = false;
+    QPushButton *prevBtn_ = nullptr;
+    QPushButton *playBtn_ = nullptr;
+    QPushButton *nextBtn_ = nullptr;
+    QPushButton *speedBtn_ = nullptr;
     Ribbon *ribbon_ = nullptr;
     DayStripHeader *dayHeader_ = nullptr;
     QScrollArea *ribbonScroll_ = nullptr;
