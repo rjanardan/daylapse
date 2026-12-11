@@ -371,6 +371,24 @@ private:
 
 // ---------------------------------------------------------------- timeline ---
 
+// "06:00 - 06:30 testing slot" -> (360, 390, "testing slot"). People type the
+// range into the box out of habit; honour it instead of making a second field.
+static bool parseSlotRange(const QString &text, int *startMin, int *endMin, QString *label)
+{
+    static const QRegularExpression re(
+        R"(^\s*(\d{1,2})[:.](\d{2})\s*(?:-|–|to)\s*(\d{1,2})[:.](\d{2})\s+(.+)$)");
+    const auto m = re.match(text);
+    if (!m.hasMatch())
+        return false;
+    *startMin = m.captured(1).toInt() * 60 + m.captured(2).toInt();
+    int e = m.captured(3).toInt() * 60 + m.captured(4).toInt();
+    if (e <= *startMin)
+        e = *startMin + 30;                 // 06:00-06:00 is a half hour, not a day
+    *endMin = e;
+    *label = m.captured(5).trimmed();
+    return true;
+}
+
 struct SlotItem {
     int id = -1;
     qint64 start = 0;
@@ -697,8 +715,11 @@ protected:
         dragging_ = false;
         const qint64 a = qMin(dragA_, dragB_);
         const qint64 b = qMax(dragA_, dragB_);
+        // A press and release inside one cell is a click, not a zero-length
+        // entry: give it the cell it landed on.
+        const qint64 end = (b > a) ? b : a + kSlotSecs;
         if (!dragDay_.isEmpty() && onSlotClick)
-            onSlotClick(dragDay_, a, b);
+            onSlotClick(dragDay_, a, end);
         dragDay_.clear();
         update();
     }
@@ -1278,7 +1299,8 @@ protected:
             if (ev->type() == QEvent::KeyPress) {
                 auto *k = static_cast<QKeyEvent *>(ev);
                 if (k->key() == Qt::Key_Escape) {
-                    slotEdit_->hide();      // Esc keeps the entry as it was
+                    slotCancelled_ = true;   // set before hiding: hide() fires FocusOut
+                    slotEdit_->hide();       // and FocusOut would otherwise commit
                     slotEdit_->clearFocus();
                     return true;
                 }
@@ -1809,6 +1831,10 @@ private:
         const int x = ribbon_->xForEpoch(start);
         const int w = qBound(220, ribbon_->xForEpoch(end) - x, 460);
         slotEdit_->setGeometry(x + 1, ribbon_->planTop() + 1, w, kPlanH - 2);
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "slot editor %s..%s for %s (%d min)\n",
+                    qPrintable(range.left(5)), qPrintable(range.right(5)),
+                    qPrintable(day), int((end - start) / 60));
         slotEdit_->show();
         slotEdit_->raise();
         slotEdit_->setFocus();
@@ -1852,9 +1878,31 @@ private:
     {
         if (!slotEdit_ || !slotEdit_->isVisible())
             return;
-        const QString text = slotEdit_->text().trimmed();
-        const QString hm1 = QDateTime::fromSecsSinceEpoch(slotStart_).toString("HH:mm");
-        const QString hm2 = QDateTime::fromSecsSinceEpoch(slotEnd_).toString("HH:mm");
+        if (slotCancelled_) {          // Esc pressed: drop what was typed
+            slotCancelled_ = false;
+            slotEdit_->hide();
+            return;
+        }
+        QString text = slotEdit_->text().trimmed();
+        qint64 start = slotStart_;
+        qint64 end = slotEnd_;
+
+        // Typing the range into the box is how people actually write these
+        // ("06:00 - 06:30 testing slot"), so take the range from the text when
+        // it is there and keep the rest as the label.
+        int m1 = 0, m2 = 0;
+        QString label;
+        if (parseSlotRange(text, &m1, &m2, &label)) {
+            const QDate d = QDate::fromString(slotDay_, "yyyy-MM-dd");
+            const qint64 midnight = QDateTime(d.isValid() ? d : QDate::currentDate(), QTime(0, 0))
+                                        .toSecsSinceEpoch();
+            start = midnight + m1 * 60;
+            end = midnight + m2 * 60;
+            text = label;
+        }
+
+        const QString hm1 = QDateTime::fromSecsSinceEpoch(start).toString("HH:mm");
+        const QString hm2 = QDateTime::fromSecsSinceEpoch(end).toString("HH:mm");
         QString cmd;
         if (slotId_ >= 0 && text.isEmpty()) {
             cmd = QString("daylapse slot rm %1").arg(slotId_);
@@ -2135,6 +2183,7 @@ private:
     QString labelPath_;
     QLineEdit *slotEdit_ = nullptr;
     QString slotDay_;
+    bool slotCancelled_ = false;
     qint64 slotStart_ = 0;
     qint64 slotEnd_ = 0;
     int slotId_ = -1;
@@ -2295,6 +2344,14 @@ int main(int argc, char **argv)
                             + "/icons/hicolor/256x256/apps";
     QDir().mkpath(iconDir);
     stateIcon(State::Running, 256).pixmap(256, 256).save(iconDir + "/daylapse.png");
+
+    if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
+        int a = 0, b = 0;
+        QString lbl;
+        const bool ok = parseSlotRange(QStringLiteral("06:00 - 06:30 testing slot"), &a, &b, &lbl);
+        fprintf(stderr, "slot range parse: %s %02d:%02d..%02d:%02d label=%s\n",
+                ok ? "ok" : "failed", a / 60, a % 60, b / 60, b % 60, qPrintable(lbl));
+    }
 
     MainWindow w;
 
