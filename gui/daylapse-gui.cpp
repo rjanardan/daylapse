@@ -1280,7 +1280,9 @@ public:
         split->addWidget(previewBox);
         previewBox->setMinimumWidth(320);
         split->setChildrenCollapsible(false);
-        split->setHandleWidth(6);
+        // 4 px: the handle only needs to be findable, and a thick grey bar between
+        // two panes reads as a border rather than a grip.
+        split->setHandleWidth(4);
         split->setStretchFactor(0, 0);
         split->setStretchFactor(1, 1);       // extra width goes to the preview
         split_ = split;
