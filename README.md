@@ -315,6 +315,7 @@ interval=60
 fps=12
 grabber=auto
 width=1600
+display=current
 # notes_dir=/home/you/Videos/daylapse/notes
 # note_max_width=1280
 # note_quality=75
@@ -328,6 +329,7 @@ width=1600
 | `fps` | `12` | playback frame rate for the day video |
 | `grabber` | `auto` | `auto`, `spectacle`, `grim`, `maim` or `gnome-screenshot` |
 | `width` | `1600` | width of each captured frame; `0` keeps the screen's own size. Also on the panel as a dropdown (1280px / 1600px / 1920px / Screen) |
+| `display` | `current` | `current` captures the monitor you are working on; `all` captures the whole desktop in one image |
 | `notes_dir` | `<archive>/notes` | where note pages and their `attachments/` go |
 | `note_max_width` | `1280` | width of the images copied into a note |
 | `note_quality` | `75` | JPEG quality of those copies |
@@ -467,6 +469,19 @@ Three ways out of the archive, in increasing effort:
 3. **`daylapse build`** — the day video, still one command, no panel widgets. Handy for a quick skim of a busy day, and the only artifact that survives pruning the frames.
 
 A day of frames answers "what was on screen at 14:20". A window log answers "how long was I in the editor". [ActivityWatch](https://activitywatch.net/) covers the second question; on Wayland it bundles a watcher that reads the active window through a KWin script on Plasma, a wlroots protocol on Hyprland and Sway, and a GNOME Shell extension on GNOME. Run both and the journal entry writes itself.
+
+## One screen, or several
+
+`display=current` (the default) captures **the monitor you are working on**, using
+`spectacle -m`. With a single screen that is the whole picture and nothing changes. With a
+second screen attached it is the difference between a frame you can read and one where each
+screen's text is half size, because `display=all` gives one image of the entire desktop
+(`spectacle -f`) — a 3840-wide canvas for two 1920-wide screens, which the `width` setting
+would then shrink to `1600` across both.
+
+`grim`, `maim` and `gnome-screenshot` have no per-monitor switch. On one screen they are
+equivalent; on two they capture everything and say so in the log. `spectacle` is the grabber
+to rely on for `display=current`.
 
 ## How big are the frames
 

@@ -193,6 +193,22 @@ name.
 
 ## 6. Component: capture (`bin/daylapse`, bash)
 
+Two settings decide what a frame *is*, and they are independent:
+
+- **`width`** (default 1600) resizes the image after the grab, in `to_jpg`, because neither
+  `spectacle` nor `maim` can scale. `0` means the display's own size.
+- **`display`** (default `current`) decides which monitor is grabbed. `current` uses
+  `spectacle -m`, the monitor holding the active window; `all` uses `-f`, which is KDE's
+  "entire desktop" and produces one image spanning every output. On a single monitor the two
+  are the same picture, so `current` costs nothing and prevents the two-screen case where
+  each screen's text ends up half size in a composite.
+
+`grim`, `maim` and `gnome-screenshot` have no per-monitor switch. With `display=current` they
+still capture every output and the script writes one line to the log saying so, rather than
+claiming a behaviour it cannot deliver. `spectacle` is the grabber that honours the setting.
+
+---
+
 **Detects a grabber and proves it** with a real capture before starting the loop:
 `spectacle` (KDE), `grim` (wlroots Wayland), `maim` (X11), `gnome-screenshot`. `auto`
 tries them in that order.

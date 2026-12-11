@@ -29,6 +29,7 @@
 # Config keys: interval (seconds, default 60), fps (playback, default 12),
 #              grabber (auto|spectacle|grim|maim|gnome-screenshot),
 #              width (frame width in pixels, default 1600, 0 = screen size),
+#              display (current monitor, default, or all screens combined),
 #              dir (frames root), out (video dir)
 set -uo pipefail
 
@@ -40,10 +41,12 @@ GRABBER=auto
 # 0 keeps the screen's own width. 1600 is the recall profile: big interface text stays
 # readable, small text is a cue, and a day costs about half what 1920 costs.
 WIDTH=1600
+# current = the monitor the pointer/window focus is on; all = the whole desktop.
+DISPLAY_MODE=current
 ROOT="$HOME/Videos/daylapse/frames"
 OUTDIR="$HOME/Videos/daylapse"
 
-FILE_INTERVAL="" FILE_FPS="" FILE_GRABBER="" FILE_WIDTH="" FILE_DIR="" FILE_OUT=""
+FILE_INTERVAL="" FILE_FPS="" FILE_GRABBER="" FILE_WIDTH="" FILE_DISPLAY="" FILE_DIR="" FILE_OUT=""
 GRABBERS=()
 
 # USER is not exported by systemd units, cron or minimal container images, and
@@ -74,6 +77,7 @@ load_config() {
       fps)      FILE_FPS="$val" ;;
       grabber)  FILE_GRABBER="$val" ;;
       width)    FILE_WIDTH="$val" ;;
+      display)  FILE_DISPLAY="$val" ;;
       dir)      FILE_DIR="$val" ;;
       out)      FILE_OUT="$val" ;;
     esac
@@ -86,6 +90,7 @@ resolve_settings() {
   [[ -n "$FILE_FPS" ]]      && FPS="$FILE_FPS"
   [[ -n "$FILE_GRABBER" ]]  && GRABBER="$FILE_GRABBER"
   [[ -n "$FILE_WIDTH" ]]    && WIDTH="$FILE_WIDTH"
+  [[ -n "$FILE_DISPLAY" ]]  && DISPLAY_MODE="$FILE_DISPLAY"
   [[ -n "$FILE_DIR" ]]      && ROOT="$FILE_DIR"
   [[ -n "$FILE_OUT" ]]      && OUTDIR="$FILE_OUT"
   [[ -n "${DAYLAPSE_INTERVAL:-}" ]] && INTERVAL="$DAYLAPSE_INTERVAL"
@@ -102,6 +107,10 @@ check_settings() {
   if (( WIDTH != 0 )); then
     (( WIDTH >= 640 && WIDTH <= 5120 )) || die "width must be 0 (screen size) or 640-5120, got '$WIDTH'"
   fi
+  case "$DISPLAY_MODE" in
+    current|all) ;;
+    *) die "display must be current or all (got '$DISPLAY_MODE')" ;;
+  esac
   case "$GRABBER" in
     auto|spectacle|grim|maim|gnome-screenshot) ;;
     *) die "grabber must be auto, spectacle, grim, maim or gnome-screenshot (got '$GRABBER')" ;;
@@ -113,6 +122,7 @@ parse_flags() {   # flags that follow the subcommand
     case "$1" in
       --interval|-i) INTERVAL="${2:-}"; shift 2 ;;
       --interval=*)  INTERVAL="${1#*=}"; shift ;;
+      --display)     DISPLAY_MODE="${2:-}"; shift 2 ;;
       --width|-w)    WIDTH="${2:-}"; shift 2 ;;
       --width=*)     WIDTH="${1#*=}"; shift ;;
       --fps|-f)      FPS="${2:-}"; shift 2 ;;
@@ -238,10 +248,28 @@ grab() {  # $1 tool, $2 jpg target; succeeds only if a non-empty file appeared
   local tool="$1" out="$2" raw="$(dirname "$2")/.$(basename "${2%.jpg}").raw.png"
   rm -f "$raw"
   case "$tool" in
-    spectacle) spectacle -b -n -f -o "$raw" >/dev/null 2>&1 ;;
-    grim)      grim "$raw" >/dev/null 2>&1 ;;
-    maim)      maim "$raw" >/dev/null 2>&1 ;;
-    gnome-screenshot) gnome-screenshot -f "$raw" >/dev/null 2>&1 ;;
+    # On one monitor these are the same picture. With two, `-f` gives one image of the
+    # whole desktop, where each screen's text is half the size; `-m` keeps the monitor the
+    # person is actually working on.
+    spectacle)
+      if [[ "$DISPLAY_MODE" == current ]]; then
+        spectacle -b -n -m -o "$raw" >/dev/null 2>&1
+      else
+        spectacle -b -n -f -o "$raw" >/dev/null 2>&1
+      fi
+      ;;
+    # Neither grim nor maim nor gnome-screenshot has a "current monitor" switch; on one
+    # monitor they give the same picture, and on two they give the whole desktop, which is
+    # said once rather than silently.
+    grim)
+      [[ "$DISPLAY_MODE" == current ]] && log "note: grim captures every output; use spectacle for the current monitor only" >&2
+      grim "$raw" >/dev/null 2>&1 ;;
+    maim)
+      [[ "$DISPLAY_MODE" == current ]] && log "note: maim captures the whole screen; use spectacle for the current monitor only" >&2
+      maim "$raw" >/dev/null 2>&1 ;;
+    gnome-screenshot)
+      [[ "$DISPLAY_MODE" == current ]] && log "note: gnome-screenshot captures the whole screen" >&2
+      gnome-screenshot -f "$raw" >/dev/null 2>&1 ;;
   esac
   [[ -s "$raw" ]] || { rm -f "$raw"; return 1; }
   to_jpg "$raw" "$out" >/dev/null 2>&1
@@ -386,6 +414,7 @@ cmd_config() {
       printf 'interval   : %ss\n' "$INTERVAL"
       printf 'fps        : %s\n' "$FPS"
       printf 'grabber    : %s\n' "$GRABBER"
+      printf 'display    : %s\n' "$DISPLAY_MODE"
       if (( WIDTH > 0 )); then
         printf 'width      : %spx\n' "$WIDTH"
       else
@@ -396,15 +425,16 @@ cmd_config() {
       ;;
     set)
       local key="${2:-}" val="${3:-}"
-      [[ -z "$key" || -z "$val" ]] && die "usage: daylapse config set <interval|fps|grabber|width|dir|out> <value>"
+      [[ -z "$key" || -z "$val" ]] && die "usage: daylapse config set <interval|fps|grabber|width|display|dir|out> <value>"
       case "$key" in
         interval) [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 )) || die "interval needs whole seconds" ;;
         fps)      [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 && val <= 120 )) || die "fps must be 1-120" ;;
         grabber)  case "$val" in auto|spectacle|grim|maim|gnome-screenshot) ;; *) die "unknown grabber '$val'" ;; esac ;;
+        display)  case "$val" in current|all) ;; *) die "display must be current or all" ;; esac ;;
         width)    [[ "$val" =~ ^[0-9]+$ ]] || die "width needs whole pixels"
                   (( val == 0 || (val >= 640 && val <= 5120) )) || die "width must be 0 or 640-5120" ;;
         dir|out)  [[ "$val" == /* ]] || die "$key needs an absolute path" ;;
-        *) die "unknown key '$key' (interval, fps, grabber, width, dir or out)" ;;
+        *) die "unknown key '$key' (interval, fps, grabber, width, display, dir or out)" ;;
       esac
       mkdir -p "${CONFIG%/*}"
       touch "$CONFIG"
