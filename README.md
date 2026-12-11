@@ -193,7 +193,7 @@ Daily collage (5)
 - One row per `collages/YYYY-MM-DD.png`, newest first. Selecting a row shows that day's collage in the preview pane.
 - **Double-click a row** to write the day's summary in place; the same row text is the day note, so it matches `daylapse note --day`, appears in `daylapse export`, and is searchable. Empty text keeps the old summary; clearing is right-click → **Clear the day summary**.
 - **Right-click** a row for **Rebuild this collage** (regenerates the PNG after the day filled up) and **Open the image**.
-- **Frames** switches back to the minute-by-minute list, which is the default. The All / Edited filters and the day selector belong to the frames pane and hide while collages are showing.
+- **Frames** switches back to the minute-by-minute list, which is the default. The All / Edited filters belong to the frames pane and hide while collages are showing; the day selector stays in place in both panes and picks that day's collage row, so the row of buttons never slides sideways.
 - **A day without a collage still has a row.** The list is the union of days with frames and days with collages, so nothing silently disappears. Entering the pane builds the viewed day's collage first, then any other missing one (six at a time, newest first); a remaining unbuilt day shows `no collage yet`, and selecting it builds it before the preview appears.
 
 Scripting: `daylapse-gui --pane=collage|frames`.
@@ -341,6 +341,7 @@ daylapse-gui --slot "13:00-14:00 write the recap"  # open the planner editor on 
 daylapse-gui --zoom=fit|60                        # whole day, or 60 px per hour
 daylapse-gui --slot-state "13:05 done"            # same action as the right-click menu
 daylapse-gui --slot-select "13:05"                # put the keyboard on that entry
+daylapse-gui --day 2026-12-09                     # open on a day, or pick its collage
 daylapse-gui --hidden                          # start minimised to the tray
 ```
 

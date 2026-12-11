@@ -1325,6 +1325,9 @@ public:
                         if (auto *it = framesList_->currentItem())
                             startLabelEdit(it);
                     }
+                    else if (cmd.startsWith("day\t")) {
+                        openDay(cmd.mid(QString("day\t").size()));
+                    }
                     else if (cmd.startsWith("pane\t")) {
                         openPane(cmd.mid(QString("pane\t").size()).trimmed());
                     }
@@ -1495,6 +1498,7 @@ public:
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
     void openSlotState(const QString &spec) { setSlotStateAt(spec); }
     void selectSlot(const QString &spec) { selectSlotAt(spec); }
+    void openDay(const QString &day) { showDay(day.trimmed()); }
 
     void openPane(const QString &which)
     {
@@ -1835,8 +1839,30 @@ private:
         viewDay_ = day.isEmpty() ? todayString() : day;
         searchMode_ = false;
         timelineSig_.clear();
+        if (pane_ == Pane::Collages) {
+            selectCollageDay(viewDay_);   // the collages pane has no per-day frames
+            refreshTimeline();
+            return;
+        }
         refreshFrames();
         refreshTimeline();
+    }
+
+    // In the collage pane the day selector picks the row, building the collage
+    // first when that day has none.
+    void selectCollageDay(const QString &day)
+    {
+        for (int i = 0; i < framesList_->count(); ++i) {
+            auto *it = framesList_->item(i);
+            if (it->data(Qt::UserRole + 1).toString() != day)
+                continue;
+            framesList_->setCurrentRow(i);
+            framesList_->scrollToItem(it);
+            if (it->data(Qt::UserRole).toString().isEmpty())
+                buildCollage(day);
+            return;
+        }
+        statusBar()->showMessage(QString("no frames on %1").arg(day), 4000);
     }
 
     void refresh()
@@ -1948,7 +1974,9 @@ private:
         collageBtn_->setChecked(p == Pane::Collages);
         filterAll_->setVisible(p == Pane::Frames);
         filterNotes_->setVisible(p == Pane::Frames);
-        dayCombo_->setVisible(p == Pane::Frames);
+        // The day selector stays put in both panes: hiding it slid every button in
+        // the row sideways, which reads as the whole toolbar jumping.
+        dayCombo_->setVisible(true);
         framesList_->setUniformItemSizes(true);
         framesList_->setWordWrap(false);
         refreshList();
@@ -2852,6 +2880,7 @@ int main(int argc, char **argv)
     QString slotStateSpec;
     QString slotSelectSpec;
     QString paneSpec;
+    QString daySpec;
     QString zoomSpec;
     QString labelSpec;
     bool labelEditOnly = false;
@@ -2876,6 +2905,10 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--day=")) {
+            daySpec = a.mid(QString("--day=").size());
+        } else if (a == "--day" && i + 1 < argc) {
+            daySpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--slot-select=")) {
             slotSelectSpec = a.mid(QString("--slot-select=").size());
         } else if (a == "--slot-select" && i + 1 < argc) {
@@ -2936,6 +2969,8 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!daySpec.isEmpty()) {
+                probe.write(QString("day\t" + daySpec).toUtf8());
             } else if (!slotSelectSpec.isEmpty()) {
                 probe.write(QString("slot-select\t" + slotSelectSpec).toUtf8());
             } else if (!paneSpec.isEmpty()) {
@@ -3010,6 +3045,8 @@ int main(int argc, char **argv)
         w.openPane(paneSpec);
     else if (!slotSelectSpec.isEmpty())
         w.selectSlot(slotSelectSpec);
+    else if (!daySpec.isEmpty())
+        w.openDay(daySpec);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())
