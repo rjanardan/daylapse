@@ -1113,12 +1113,22 @@ public:
         // its tooltip. That left room to align the search box with the icon.
         auto *searchRow = new QHBoxLayout;
         searchRow->setSpacing(6);
+        // The label and the folder icon sit in a box as wide as the frames column,
+        // so the search field starts exactly where the preview pane starts.
+        searchLeft_ = new QWidget(this);
+        auto *leftLay = new QHBoxLayout(searchLeft_);
+        leftLay->setContentsMargins(0, 0, 10, 0);
+        leftLay->setSpacing(6);
+        auto *framesCap = new QLabel("Frames", this);
+        leftLay->addWidget(framesCap, 0, Qt::AlignVCenter);
         folderBtn_ = new QPushButton(QIcon::fromTheme("folder-open"), QString(), this);
         folderBtn_->setToolTip(framesDir());
         folderBtn_->setFlat(true);
-        folderBtn_->setFixedWidth(30);
+        folderBtn_->setFixedWidth(26);
         folderBtn_->setFixedHeight(24);
-        searchRow->addWidget(folderBtn_, 0, Qt::AlignVCenter);
+        leftLay->addWidget(folderBtn_, 0, Qt::AlignVCenter);
+        leftLay->addStretch(1);
+        searchRow->addWidget(searchLeft_, 0);
 
         searchEdit_ = new QLineEdit(this);
         searchEdit_->setPlaceholderText("when did I…   course, document, site (Ctrl+F)");
@@ -1234,6 +1244,7 @@ public:
             const int w = split_->sizes().value(0);
             if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
                 fprintf(stderr, "splitter moved: pos=%d frames=%d\n", pos, w);
+            syncSearchLeft();
             if (w >= kFramesMin)
                 storeFramesWidth(w);
         });
@@ -1572,8 +1583,22 @@ public:
         applyingSplit_ = true;
         split_->setSizes({fw, total - fw});
         applyingSplit_ = false;
+        syncSearchLeft();
         storeFramesWidth(fw);
         statusBar()->showMessage(QString("frames column %1 px").arg(fw), 4000);
+    }
+
+    // The find row mirrors the split: its left box is as wide as the frames column
+    // plus the handle, so the search field begins at the preview's left edge.
+    void syncSearchLeft()
+    {
+        if (!searchLeft_ || !split_)
+            return;
+        const int w = split_->sizes().value(0);
+        // The eye compares the field's border with the "P" of "Preview", which sits
+        // 8 px inside the pane's margin: match the glyph, not the pane edge.
+        if (w > 0)
+            searchLeft_->setFixedWidth(w + split_->handleWidth() - 6);
     }
 
     // Splitter sizes only stick once the window has a width, so this runs from a
@@ -1589,6 +1614,7 @@ public:
         applyingSplit_ = true;
         split_->setSizes({fw, total - fw});
         applyingSplit_ = false;
+        syncSearchLeft();
         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
             fprintf(stderr, "splitter: frames=%d preview=%d (total %d)\n", fw, total - fw, total);
         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
@@ -2935,6 +2961,7 @@ private:
     QPushButton *framesBtn_ = nullptr;
     QPushButton *folderBtn_ = nullptr;
     QSplitter *split_ = nullptr;
+    QWidget *searchLeft_ = nullptr;
     bool applyingSplit_ = false;
     Pane pane_ = Pane::Frames;
     QHash<QString, QString> collageSummary_;   // day -> hand-written summary
