@@ -41,7 +41,8 @@ DATA_DIR = os.environ.get(
 DB_PATH = os.path.join(DATA_DIR, "daylapse.db")
 FOCUS_LOG = os.path.join(DATA_DIR, "focus.log")
 
-STRIP_HEIGHT = "14%"      # title bar + tab strip + address bar on a 1080p screen
+STRIP_HEIGHT = "20%"      # title bar, tab strip and address bar, with room for the
+                          # larger OCR scale below: 14% clipped the chat title row
 FP_SIZE = 16              # 16x16 grey fingerprint = 256 bytes per frame
 CHANGE_THRESHOLD = 3.0    # mean absolute difference in grey levels
 SESSION_GAP = 300         # seconds of silence that ends a session
@@ -177,11 +178,12 @@ def ocr(path: str, full: bool = False) -> str:
     if full:
         png = run_bytes(["magick", path, "-colorspace", "Gray", "-resize", "200%", "png:-"])
     else:
-        # 1800 px wide is the sweet spot measured on this box: 0.04 s to prepare,
-        # 0.4 s in tesseract, and the address bar still reads correctly.
+        # 2400 px wide with a normalise pass, measured against 1800 px + sharpen on
+        # this box: "this is now critical documentation" came out right instead of
+        # "this 1 now critical docunentation", for 0.36 s instead of 0.28 s a frame.
         png = run_bytes(
             ["magick", path, "-crop", f"100%x{STRIP_HEIGHT}+0+0", "+repage",
-             "-colorspace", "Gray", "-resize", "1800x", "-sharpen", "0x1", "png:-"]
+             "-colorspace", "Gray", "-resize", "2400x", "-normalize", "png:-"]
         )
     if not png:
         return ""
@@ -219,7 +221,20 @@ def parse_strip(text: str) -> tuple[str, str]:
                 best = cand
     url = best.rstrip(".,;:)")
 
+    # daylapse's own status row reads like a document title to a word counter
+    # ("60 s interval · newest just now · grabber auto"). It is never the answer.
+    SELF_CHROME = re.compile(
+        r"\b(interval|newest just now|newest \d|grabber|cap ?turing|stopped|paused)\b",
+        re.IGNORECASE)
+    BUTTONS = {"start", "pause", "stop", "bsat", "pase"}
+
     def score(ln: str) -> int:
+        if SELF_CHROME.search(ln):
+            return 0
+        # A transport row OCRs as "Bsat pase stop": two of those words is a button
+        # row, not a document title.
+        if sum(1 for w in ln.lower().split() if w.strip(".,:;") in BUTTONS) >= 2:
+            return 0
         return word_score(ln)
 
     title = ""
@@ -251,8 +266,15 @@ def load_focus() -> list[tuple[int, str, str]]:
     return rows
 
 
-def focus_at(rows: list[tuple[int, str, str]], epoch: int, window: int = 90):
-    """Last activation at or before `epoch`, if it is recent enough to be true."""
+def focus_at(rows: list[tuple[int, str, str]], epoch: int, window: int = 0):
+    """The window in front at `epoch`.
+
+    focus.log records switches, so the last activation at or before a frame *is*
+    the window at that moment however long ago it was: a browser opened at 09:00
+    and never left stays the answer until something else is activated. `window`
+    bounds how old an entry may be (0 = same calendar day), which guards against a
+    stale line from a session that ended overnight.
+    """
     lo, hi = 0, len(rows) - 1
     hit = None
     while lo <= hi:
@@ -262,9 +284,15 @@ def focus_at(rows: list[tuple[int, str, str]], epoch: int, window: int = 90):
             lo = mid + 1
         else:
             hi = mid - 1
-    if hit and epoch - hit[0] <= window:
-        return hit[1], hit[2]
-    return None, None
+    if not hit:
+        return None, None
+    if window:
+        return (hit[1], hit[2]) if epoch - hit[0] <= window else (None, None)
+    same_day = (
+        datetime.fromtimestamp(hit[0]).strftime("%Y-%m-%d")
+        == datetime.fromtimestamp(epoch).strftime("%Y-%m-%d")
+    )
+    return (hit[1], hit[2]) if same_day else (None, None)
 
 
 # ---------------------------------------------------------------------- index
@@ -344,8 +372,19 @@ def cmd_index(args) -> int:
         last_text[day] = (strip, title, url)
 
         app, win = focus_at(focus, epoch)
-        if win:
-            title = win          # KWin's title is exact; OCR is the fallback
+        # KWin's caption is exact when it exists, but a caption that only repeats
+        # the application name ("Hermes", "daylapse") carries no information and
+        # must not erase the OCR text, which is the only thing that says what was
+        # on screen. Electron apps often report exactly that.
+        caption_is_useful = bool(win and win.strip())
+        if caption_is_useful:
+            low = win.strip().lower()
+            boring = {low == (app or "").strip().lower(),
+                      low == app_name(app).lower(),
+                      low in {"untitled", "new tab", "window"}}
+            caption_is_useful = not any(boring)
+        if caption_is_useful:
+            title = win
         body = strip
         if args.full:
             body = strip + "\n" + ocr(path, full=True)
@@ -434,6 +473,8 @@ def sessionize(rows: list[sqlite3.Row]) -> list[dict]:
             cur["end"] = r["epoch"]
             cur["frames"] += 1
             cur["paths"].append(r["path"])
+            if not cur.get("app") and r["app"]:
+                cur["app"] = r["app"]
             if not cur["title"] and r["title"]:
                 cur["title"] = r["title"]
             if r["url"] and r["url"] != cur["url"]:
@@ -453,6 +494,8 @@ def sessionize(rows: list[sqlite3.Row]) -> list[dict]:
                     "paths": [r["path"]],
                 }
             )
+    for s in out:
+        s["label"] = display_label(s.get("title") or "", s.get("app") or "", s.get("url") or "")
     return out
 
 
@@ -536,7 +579,8 @@ def cmd_search(args) -> int:
         start = datetime.fromtimestamp(s["start"]).strftime("%b %d %H:%M")
         end = datetime.fromtimestamp(s["end"]).strftime("%H:%M")
         minutes = max(1, round((s["end"] - s["start"]) / 60))
-        where = s["url"] or s["title"] or s["app"] or "unknown"
+        # The composed label first: "AWS course (browser)" says more than a URL.
+        where = s.get("label") or s["url"] or s["title"] or app_name(s["app"]) or "unknown"
         n = s["frames"]
         print(
             f"  {start}–{end}  {minutes:>3} min  {n:>3} frame{'s' if n != 1 else ' '}  {where[:90]}"
@@ -820,13 +864,19 @@ def cmd_meta(args) -> int:
         if custom:
             row["label"] = custom          # what the person typed wins
         else:
-            # OCR titles can be icon soup ("5 o T TG G 1. in left frane"); when the
-            # title is not language, the site or the app says more.
-            title = row.get("title") or ""
-            if word_score(title) >= 2:
-                row["label"] = title
-            else:
-                row["label"] = site_of(row.get("url") or "") or (row.get("app") or "")
+            # "Title (app)": the app says which window, the title says what it
+            # showed. clean_title drops icon debris and falls back to the site when
+            # the OCR line is soup.
+            row["label"] = display_label(row.get("title") or "",
+                                         row.get("app") or "",
+                                         row.get("url") or "")
+        row["app_name"] = app_name(row.get("app") or "")
+        # The list column is a fixed 470 px and elides on the right, so a long
+        # "Title (app)" loses exactly the part that says which window it was.
+        if not custom:
+            row["short"] = display_label(row.get("title") or "",
+                                         row.get("app") or "",
+                                         row.get("url") or "", limit=30)
         frames.append(row)
     day_note = con.execute(
         "SELECT text FROM notes WHERE day = ? AND kind = 'day'", (day,)
@@ -1175,14 +1225,154 @@ def tidy(text: str, limit: int = 44) -> str:
     return out[:limit].rstrip(" -·,")
 
 
+
+# ------------------------------------------------------------ friendly labels
+# Window classes are reverse-DNS names ("com.nousresearch.hermes"); a person
+# reading a journal wants the application, and wants to know when the title came
+# from a browser tab rather than a document. This table is the short list every
+# desktop has; ~/.config/daylapse/apps.conf can add to it as "class = Name".
+APP_ALIASES = {
+    "com.nousresearch.hermes": "Hermes",
+    "hermes": "Hermes",
+    "md.obsidian.obsidian": "Obsidian",
+    "obsidian": "Obsidian",
+    "google-chrome": "Browser", "google-chrome-stable": "Browser",
+    "chromium": "Browser", "chromium-browser": "Browser",
+    "org.chromium.chromium": "Browser", "brave-browser": "Browser",
+    "firefox": "Browser", "firefox-esr": "Browser",
+    "org.mozilla.firefox": "Browser", "microsoft-edge": "Browser",
+    "vivaldi-stable": "Browser", "librewolf": "Browser",
+    "org.kde.konsole": "Konsole", "konsole": "Konsole",
+    "alacritty": "Terminal", "org.gnome.terminal": "Terminal",
+    "org.gnome.console": "Terminal", "kitty": "Terminal", "foot": "Terminal",
+    "wezterm": "Terminal", "org.wezfurlong.wezterm": "Terminal",
+    "code": "VS Code", "code-oss": "VS Code", "codium": "VS Code",
+    "org.kde.kate": "Kate", "org.gnome.gedit": "Text Editor",
+    "org.kde.dolphin": "Files", "org.gnome.nautilus": "Files", "thunar": "Files",
+    "org.kde.spectacle": "Screenshot", "org.kde.discover": "Discover",
+    "thunderbird": "Mail", "org.mozilla.thunderbird": "Mail",
+    "daylapse-gui": "daylapse", "daylapse": "daylapse",
+    "org.kde.kwin.eisprompter": "Permission prompt",
+    "evolution": "Mail", "org.gnome.evolution": "Mail",
+}
+
+APPS_CONF = os.path.join(
+    os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+    "daylapse", "apps.conf")
+
+
+def _app_overrides() -> dict[str, str]:
+    out: dict[str, str] = {}
+    try:
+        with open(APPS_CONF, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "=" not in line or line.strip().startswith("#"):
+                    continue
+                k, v = line.split("=", 1)
+                if k.strip() and v.strip():
+                    out[k.strip().lower()] = v.strip()
+    except OSError:
+        pass
+    return out
+
+
+APP_OVERRIDES = _app_overrides()
+
+
+def app_name(raw: str) -> str:
+    """Human name for a window class, or "" when there is none."""
+    key = (raw or "").strip()
+    if not key:
+        return ""
+    low = key.lower()
+    if low in APP_OVERRIDES:
+        return APP_OVERRIDES[low]
+    if low in APP_ALIASES:
+        return APP_ALIASES[low]
+    # Reverse-DNS: the meaningful segment is the last one, unless it is boilerplate.
+    parts = [p for p in re.split(r"[./\s]+", key) if p]
+    name = parts[-1] if parts else key
+    if name.lower() in {"app", "main", "desktop", "bin"} and len(parts) >= 2:
+        name = parts[-2]
+    name = re.sub(r"[-_]+", " ", name).strip()
+    if not name:
+        return ""
+    return name[:1].upper() + name[1:]
+
+
+BROWSER_TAIL = re.compile(
+    r"\s+[-\u2014|\u00b7:]\s*(chromium|google chrome|chrome|mozilla firefox|"
+    r"firefox|brave|microsoft edge|edge|safari|vivaldi)\s*$", re.IGNORECASE)
+
+
+def _is_word(tok: str) -> bool:
+    return len(tok) >= 4 and bool(re.search(r"[aeiouyAEIOUY]", tok))
+
+
+def clean_title(raw: str, exact: bool, url: str = "", limit: int = 72) -> str:
+    """A title worth reading.
+
+    KWin captions are exact, so they only lose their browser decoration. OCR
+    titles arrive with the window icons in front ("A TS \uFB02 Lo what is the last
+    cutoff") and sometimes as soup ("M Deenleat It s o o ik s G R"); the icon run
+    is dropped, and a title that is still mostly single letters falls back to the
+    site, because a wrong line is worse than a short one.
+    """
+    text = " ".join((raw or "").split())
+    if not text:
+        return site_of(url or "")
+    text = BROWSER_TAIL.sub("", text).strip(" -\u2014|\u00b7:,")
+    toks = text.split()
+    if exact:
+        # A KWin caption keeps its punctuation ("daylapse \u2014 Capturing"); only a
+        # leading run of icon-sized tokens goes, which is what an OCR line that
+        # survived the caption check carries.
+        while toks and len(toks[0]) <= 3 and toks[0].isalnum():
+            toks.pop(0)
+        return " ".join(toks)[:limit] or site_of(url or "")
+    while len(toks) > 2 and len(toks[0]) <= 3 and sum(1 for w in toks if _is_word(w)) >= 2:
+        toks.pop(0)
+    # Icons OCR as single letters scattered through the line ("O chats D New chat").
+    # Single letters go; digits and the small words a title needs ("a", "of") stay.
+    KEEP = {"a", "an", "of", "to", "in", "on", "at", "is", "it", "my", "we", "be",
+            "by", "or", "as", "up", "do", "no", "so", "vs"}
+    toks = [w for w in toks if len(w) > 1 or w.isdigit() or w.lower() in KEEP]
+    short = sum(1 for w in toks if len(w) <= 2)
+    if not toks or short / len(toks) > 0.4 or sum(1 for w in toks if _is_word(w)) < 2:
+        return site_of(url or "")
+    return " ".join(toks)[:limit].rstrip(" -\u00b7,")
+
+
+def display_label(title_raw: str, app_raw: str, url: str = "", limit: int = 72) -> str:
+    """`Title (app)` - the shape a row in the journal should have.
+
+    The app is lowercased and skipped when the title already names it, so
+    "Updating resume (hermes)" keeps its job and "Hermes — new chat" is not
+    repeated as "Hermes — new chat (hermes)".
+    """
+    app = app_name(app_raw)
+    title = clean_title(title_raw, exact=bool(app_raw), url=url, limit=limit)
+    if not title:
+        return app
+    if not app:
+        return title
+    if app.split()[0].lower() in title.lower():
+        return title
+    return f"{title} ({app.lower()})"
+
+
 def site_label(url: str) -> str:
     return site_of(url or "")
 
 
 def caption_label(row) -> str:
-    """Site first, then the tidied title, then the application: on old days the
-    strip OCR is noise, and a wrong caption is worse than a short one."""
+    """`Title (app)` for a collage cell, with the site standing in when the title
+    is unusable: on old days the strip OCR is noise, and a wrong caption is worse
+    than a short one."""
     site = site_label(row["url"])
+    composed = display_label(row["title"] or "", row["app"] or "", row["url"] or "")
+    if composed:
+        return site + " · " + composed if site else composed
     title = tidy(row["title"] or "")
     app = (row["app"] or "").split(".")[-1]
     parts = [p for p in (site, title) if p]

@@ -119,6 +119,7 @@ SQLite itself. That keeps one schema owner.
 | `~/.local/share/daylapse/daylapse.png` | icon the panel writes into the icon theme on first start |
 | `~/.config/daylapse/config` | capture settings: `interval`, `fps`, `grabber`, `dir`, `out` |
 | `~/.config/daylapse/gui.ini` | panel layout preference: `framesWidth` |
+| `~/.config/daylapse/apps.conf` | optional window-class → name map for rows: `class = Name` |
 | `$XDG_RUNTIME_DIR/daylapse-gui.sock` | the panel's single-instance socket and IPC endpoint |
 
 **Absolute socket path, deliberately.** Qt resolves a bare socket name against
@@ -231,6 +232,41 @@ short tokens and punctuation runs.
 Each frame also stores `fp` (a fingerprint of the strip, used to decide whether the
 text changed) and `changed`, which lets the panel leave a repeated title blank in the
 list and OCR skip unchanged frames.
+
+### 7.1a How a row gets its words
+
+Every row in the panel is `Title (app)` — `AWS course — Udemy (browser)`, `suggestions
+on what features can be added to (hermes)`, `jana@yoga7:~/github/daylapse (terminal)`.
+Three steps decide it, in this order:
+
+1. **The window.** `focus.log` records switches, so the last activation at or before a
+   frame *is* the window in front at that moment, however long ago it was — a browser
+   opened at 09:00 and never left stays the answer. Using only activations within 90 s
+   was the bug that forced most frames back onto OCR.
+2. **The title.** KWin's caption is exact and wins, *unless* it is empty or merely
+   repeats the application name (`Hermes`, `daylapse`): an Electron window that reports
+   `Hermes` must not erase the OCR line, which is the only thing that says what was on
+   screen. Otherwise the OCR strip title is used, with three filters: a leading run of
+   icon-sized tokens goes, isolated single letters go, and a line that is still mostly
+   single letters is discarded in favour of the site from the URL. Lines that match
+   daylapse's own chrome (`interval`, `newest just now`, `grabber`) or a transport row
+   (`start`, `pause`, `stop`) score zero, because the panel photographing itself is not
+   a document title.
+3. **The application name.** Reverse-DNS classes are reduced to their last meaningful
+   segment (`com.nousresearch.hermes` → Hermes, `org.kde.konsole` → Konsole), browsers
+   collapse to `Browser`, and `~/.config/daylapse/apps.conf` can add or override names
+   as `class = Name`. The suffix is dropped when the title already names the app, so
+   `daylapse — Capturing` does not become `daylapse — Capturing (daylapse)`.
+
+Measured on one real day (284 frames) after re-indexing: 272 rows carry an
+application name (96 %, up from 27 %) and 267 labels read as language (94 %, up from
+roughly a third). The residue is the day's first frames (before the focus log existed)
+and menu-bar OCR soup on the first frame after a switch.
+
+The OCR pass itself was measured too: a 20 % strip at 2400 px with a normalise pass
+reads "Hermes Agent … this is now critical documentation; write a detailed spec" where
+14 % at 1800 px with a sharpen pass read "this 1 now critical docunentation". The cost
+is 0.36 s a frame instead of 0.28 s.
 
 ### 7.2 Search
 
@@ -794,6 +830,17 @@ evidence in the journal. Always env-gated.
 **D34 — Verification means evidence.** A change is done when a screenshot, a database
 row, or a journal line shows the new behaviour — not when the code compiles. Section 15
 lists what counts per area.
+
+**D36 — The OCR strip is 20 % tall, 2400 px wide, normalised.** *Why:* measured
+against the old 14 %/1800 px/sharpen pass on real frames; the wider strip keeps the
+chat title row that 14 % clipped, and the bigger, normalised bitmap fixed the
+character-level errors that made titles unreadable ("1 now" for "is now").
+
+**D37 — A row reads `Title (app)`, and the application name is humanised.** *Why:* a
+class name (`com.nousresearch.hermes`) and OCR debris are both noise; the person wants
+to recognise the sitting at a glance. *Rejected:* a per-app title dictionary (brittle),
+storing a display column (the composition depends on the reader's context — collage
+captions want the site first).
 
 **D35 — Never delete user data.** No automatic pruning of frames, notes, slots or
 collages; no "cleanup" that removes a day. Flag stale artefacts in the reply and let the

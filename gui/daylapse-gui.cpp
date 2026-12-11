@@ -2123,7 +2123,12 @@ private:
                         .arg(mins)
                         .arg(frames)
                         .arg(frames == 1 ? "frame" : "frames")
-                        .arg(s.value("key").toString()));
+                        // The composed "Title (app)" from the indexer; the raw key
+                        // ("com.nousresearch.hermes") is only a fallback for older
+                        // indexers that do not send one.
+                        .arg(s.value("label").toString().isEmpty()
+                                 ? s.value("key").toString()
+                                 : s.value("label").toString()));
                 item->setData(Qt::UserRole + 1, day);
                 item->setData(Qt::UserRole + 2, start);
                 const QJsonArray paths = s.value("paths").toArray();
@@ -2344,7 +2349,8 @@ private:
                 f.value("path").toString(),
                 {f.value("label").toString(), f.value("url").toString(),
                  f.value("note").toString(), QString::number(f.value("changed").toInt()),
-                 f.value("custom").toBool() ? "1" : "0"});
+                 f.value("custom").toBool() ? "1" : "0",
+                 f.value("short").toString()});
         }
         metaDay_ = day;
         tasksBtn_->setText(openTasks_ > 0 ? QString("Tasks (%1)").arg(openTasks_) : QString("Tasks"));
@@ -2553,7 +2559,9 @@ private:
                                        ? time.left(2) + ":" + time.mid(2, 2)
                                        : n;
             // The title is what the frame was about; its size never was.
-            QString what = meta.value(0);
+            // meta value 0 is the label; value 5 (added below) is the short form
+            // whose elision still leaves the application visible.
+            QString what = meta.value(5).isEmpty() ? meta.value(0) : meta.value(5);
             if (what.isEmpty())
                 what = meta.value(1);                     // url, then app
             if (what.isEmpty())
