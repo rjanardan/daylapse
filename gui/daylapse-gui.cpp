@@ -1640,14 +1640,14 @@ public:
         // what the frames are for, and every preset is a measured size.
         widthCombo_ = new QComboBox(this);
         static const QPair<const char *, int> kProfiles[] = {
-            {"  1280", 1280}, {"  1600", 1600}, {"  1920", 1920}, {"  Screen", 0}};
+            {"  1280px", 1280}, {"  1600px", 1600}, {"  1920px", 1920}, {"  Screen", 0}};
         for (const auto &prof : kProfiles)
             widthCombo_->addItem(prof.first, prof.second);
         const int stored = configInt("width", 1600);
         const int storedIndex = widthCombo_->findData(stored);
         widthCombo_->setCurrentIndex(storedIndex >= 0 ? storedIndex : 1);   // else Recall
         widthCombo_->setFixedHeight(24);
-        widthCombo_->setFixedWidth(76);
+        widthCombo_->setFixedWidth(88);
         widthCombo_->setToolTip("Width of each captured frame — 1280 for cue-size frames, "
                                 "1600 for readable interface text (241 kB → 148 kB measured), "
                                 "1920 when a diagram has small labels, Screen for the display's "

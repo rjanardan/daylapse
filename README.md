@@ -327,7 +327,7 @@ width=1600
 | `interval` | `60` | seconds between frames; whole seconds, minimum 1 |
 | `fps` | `12` | playback frame rate for the day video |
 | `grabber` | `auto` | `auto`, `spectacle`, `grim`, `maim` or `gnome-screenshot` |
-| `width` | `1600` | width of each captured frame; `0` keeps the screen's own size. Also on the panel as a dropdown (1280 / 1600 / 1920 / Screen) |
+| `width` | `1600` | width of each captured frame; `0` keeps the screen's own size. Also on the panel as a dropdown (1280px / 1600px / 1920px / Screen) |
 | `notes_dir` | `<archive>/notes` | where note pages and their `attachments/` go |
 | `note_max_width` | `1280` | width of the images copied into a note |
 | `note_quality` | `75` | JPEG quality of those copies |
