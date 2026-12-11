@@ -136,6 +136,10 @@ daylapse-index bundle --title "Kafka rebalancing" --day 2026-12-11 \
   --frames f1.jpg,f2.jpg,f3.jpg --out "$HOME/Obsidian/Vault/04 Notes"
 ```
 
+The set stays open while you look around: clicking a cell or using the arrow keys moves the
+picture without dropping the selection. It closes when you pick a single frame in the left
+pane, press `Esc`, press `Clear`, or write the page.
+
 Links default to Obsidian's `![[file.jpg]]`; `--link-style markdown` writes
 `![](attachments/file.jpg)` for other editors. The folder is configurable as `notes_dir`
 in `~/.config/daylapse/config`, or from the panel's menu (`Notes folder…`). If the folder

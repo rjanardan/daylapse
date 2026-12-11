@@ -645,6 +645,25 @@ two rows: an **ordered filmstrip** of the selection under the image, and a title
 - `Create note` calls `daylapse-index bundle` with the set in strip order and reports the
   written path in the status bar. The panel never writes markdown itself.
 
+**A set is sticky.** The first implementation lost the set on the first interaction: clicking
+a filmstrip cell called `setCurrentRow`, which replaces an extended selection with one row,
+and a plain arrow in the frames list did the same, because that is what `QListView` does with
+`ExtendedSelection`. Both are now routed through `moveCurrentOnly()`, which sets the current
+item with `QItemSelectionModel::NoUpdate`, so the picture moves and the set does not. Plain
+`Up/Down/Left/Right/PageUp/PageDown` while a set exists walk the day one frame at a time;
+`Shift`+arrow still extends the set and `Ctrl`+click still toggles a row, because those are
+deliberate acts on the set. Playback does the same when a set exists.
+
+**Leaving the set is deliberate** — there is no gesture that closes it by accident:
+
+| Action | Result |
+|---|---|
+| Click a single frame in the left pane | that frame only; the set is replaced |
+| `Esc` in the frames list | set closed, preview keeps the current frame, "set closed" in the status bar |
+| `Clear` button on the title row | same as `Esc` |
+| A page is written with `Create note` | set closed — the page exists, the set has done its work |
+| Change day, run a search, switch pane | set closed, because the rows it pointed at are gone |
+
 ### 8.6 Ribbon and planner
 
 Constants: `kPadTop 4`, `kCapH 14` (capture lane), `kGap 4`, `kPlanH 30` (planner lane),
@@ -735,6 +754,10 @@ These are the rules a user of this program has learned. Keep them.
     numbering are three views of one list.
 12. **The panel writes no documents.** Note pages are written by `daylapse-index bundle`,
     so the same page can be produced from a shell and the panel stays a front-end.
+13. **A set does not close itself.** Moving the picture — a filmstrip click, an arrow, a
+    playback step — must never drop the set. Only a deliberate act does: picking a single
+    frame in the pane, `Esc`, `Clear`, writing the page, or losing the rows underneath by
+    changing day or running a search.
 
 ---
 

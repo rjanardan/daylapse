@@ -1713,6 +1713,7 @@ public:
         // Extended: Shift+Up/Down extends a run, Ctrl toggles single rows. Arrow
         // walking of the day is unchanged for a plain up/down.
         framesList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+        framesList_->installEventFilter(this);
         framesList_->setResizeMode(QListView::Fixed);
         framesList_->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
         framesList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1803,9 +1804,8 @@ public:
         previewLay->addWidget(film_);
         film_->onPick = [this](const QString &path) {
             for (int i = 0; i < framesList_->count(); ++i) {
-                auto *it = framesList_->item(i);
-                if (it->data(Qt::UserRole).toString() == path) {
-                    framesList_->setCurrentRow(i);
+                if (framesList_->item(i)->data(Qt::UserRole).toString() == path) {
+                    moveCurrentOnly(i);      // preview this cell, keep the set
                     break;
                 }
             }
@@ -1825,6 +1825,10 @@ public:
         auto *noteLay = new QHBoxLayout(noteRow_);
         noteLay->setContentsMargins(0, 0, 0, 0);
         noteLay->setSpacing(4);
+        clearSetBtn_ = new QPushButton("Clear", noteRow_);
+        clearSetBtn_->setFixedHeight(24);
+        clearSetBtn_->setFlat(true);
+        clearSetBtn_->setToolTip("Close this set and go back to single frames (or press Esc)");
         noteTitle_ = new QLineEdit(noteRow_);
         noteTitle_->setPlaceholderText("Title for this set of frames");
         noteTitle_->setFixedHeight(24);
@@ -1838,6 +1842,7 @@ public:
         createNoteBtn_->setStyleSheet(cueStyle());
         createNoteBtn_->setEnabled(false);
         createNoteBtn_->setToolTip("Write a markdown page with these frames and their copies");
+        noteLay->addWidget(clearSetBtn_, 0);
         noteLay->addWidget(noteTitle_, 1);
         noteLay->addWidget(suggestBtn_, 0);
         noteLay->addWidget(createNoteBtn_, 0);
@@ -1848,6 +1853,7 @@ public:
             createNoteBtn_->setEnabled(!t.trimmed().isEmpty() && film_->paths().size() >= 2);
         });
         connect(createNoteBtn_, &QPushButton::clicked, this, [this] { createNote(); });
+        connect(clearSetBtn_, &QPushButton::clicked, this, [this] { clearSet(); });
         connect(suggestBtn_, &QPushButton::clicked, this, [this] { suggestFrames(); });
 
         connect(prevBtn_, &QPushButton::clicked, this, [this] { stepFrame(-1); });
@@ -2060,6 +2066,7 @@ public:
                     }
                     else if (cmd == "note-create") createNote();
                     else if (cmd.startsWith("film-move\t")) film_->moveCurrent(cmd.mid(10).toInt());
+                    else if (cmd == "focus-list") framesList_->setFocus();
                     else if (cmd == "film-state") {
                         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
                             for (int i = 0; i < film_->paths().size(); ++i)
@@ -2428,6 +2435,31 @@ protected:
     // depends on the person remembering a keystroke.
     bool eventFilter(QObject *obj, QEvent *ev) override
     {
+        // A set is sticky. Plain arrows move the picture along the day without touching
+        // the selection, so a person can check the next frame and still be building the
+        // same page. Shift/Ctrl arrows keep their usual meaning (they change the set).
+        if (obj == framesList_ && ev->type() == QEvent::KeyPress && setMode()) {
+            auto *k = static_cast<QKeyEvent *>(ev);
+            if (k->modifiers() == Qt::NoModifier) {
+                int delta = 0;
+                switch (k->key()) {
+                case Qt::Key_Up: delta = -1; break;
+                case Qt::Key_Down: delta = 1; break;
+                case Qt::Key_Left: delta = -1; break;
+                case Qt::Key_Right: delta = 1; break;
+                case Qt::Key_PageUp: delta = -10; break;
+                case Qt::Key_PageDown: delta = 10; break;
+                case Qt::Key_Escape: clearSet(); return true;
+                default: break;
+                }
+                if (delta != 0) {
+                    const int row = qBound(0, framesList_->currentRow() + delta,
+                                           framesList_->count() - 1);
+                    moveCurrentOnly(row);
+                    return true;
+                }
+            }
+        }
         if (obj == labelEdit_) {
             if (ev->type() == QEvent::KeyPress
                 && static_cast<QKeyEvent *>(ev)->key() == Qt::Key_Escape) {
@@ -3087,6 +3119,37 @@ private:
 
 
     // ---- selected set → markdown page --------------------------------------
+    bool setMode() const { return film_ && film_->paths().size() >= 2; }
+
+    // Selecting a different current row is how the preview changes; doing it with
+    // NoUpdate leaves the set exactly as it was.
+    void moveCurrentOnly(int row)
+    {
+        if (!framesList_ || row < 0 || row >= framesList_->count())
+            return;
+        auto *it = framesList_->item(row);
+        framesList_->setCurrentItem(it, QItemSelectionModel::NoUpdate);
+        framesList_->scrollToItem(it, QAbstractItemView::EnsureVisible);
+    }
+
+    // The one deliberate way out of a set, besides clicking a single frame in the pane.
+    void clearSet()
+    {
+        if (!framesList_)
+            return;
+        const QString keep = currentFramePath();
+        framesList_->clearSelection();
+        for (int i = 0; i < framesList_->count() && !keep.isEmpty(); ++i) {
+            if (framesList_->item(i)->data(Qt::UserRole).toString() == keep) {
+                moveCurrentOnly(i);
+                break;
+            }
+        }
+        film_->setPaths({});
+        updateSelectionUi();
+        statusBar()->showMessage("set closed", 4000);
+    }
+
     QStringList selectedPaths() const
     {
         QStringList out;
@@ -3172,6 +3235,7 @@ private:
         if (proc.exitCode() == 0 && !out.isEmpty()) {
             statusBar()->showMessage("note written: " + out, 12000);
             logEvent("note " + QFileInfo(out).fileName());
+            clearSet();                     // the page exists; the set is finished
         } else {
             statusBar()->showMessage(QString("create note failed: %1")
                                          .arg(QString::fromUtf8(proc.readAllStandardError())
@@ -4027,6 +4091,7 @@ private:
     QLineEdit *noteTitle_ = nullptr;
     QPushButton *suggestBtn_ = nullptr;
     QPushButton *createNoteBtn_ = nullptr;
+    QPushButton *clearSetBtn_ = nullptr;
     QAction *actNotesDir_ = nullptr;
     QString titleStem_ = "Frames today";
     QString framesTitleBase_;
