@@ -393,6 +393,26 @@ Locked screens are skipped using `org.freedesktop.ScreenSaver.GetActive` over D-
 
 The Plasma path is the one exercised during development. The XFCE, Hyprland and GNOME branches follow each tool's documented behaviour and will be confirmed as reports come in; the startup probe makes a wrong guess fail loudly in the journal at startup.
 
+## Future enhancement
+
+Two changes are designed but not built, written up in [docs/FUTURE.md](docs/FUTURE.md)
+with the measurements behind them.
+
+**A plain-file archive, with the database as a cache.** Today a row in the database holds
+an absolute path to a screenshot, which is why moving machines needs `daylapse-move` to
+rewrite a prefix. If each day carried a `day.json` beside its frames — titles, OCR, labels,
+notes, planner, tasks — a frame's identity would be its day folder and timestamp, the
+archive would be relocatable by simply copying folders, and a lost database would cost a
+rebuild rather than data. The first step is cheap: `daylapse export --json` writing those
+files from what the database already holds, leaving the storage engine alone.
+
+**What to keep over years.** One frame is 253 kB, a day at today's cadence is 87 MB, and
+two years is about 63 GB. Zipping a day of JPEGs saves only 21 % — they are already
+compressed. Recompressing to 1 280 px and quality 70 saves 62 %; keeping only the daily
+collage (1.5–2.2 MB) and the text saves 97 %. The collages are the durable picture: nine
+moments a day, about 0.7 GB a year, and the natural thing to attach to a journal entry.
+Day videos are a command-line extra that nothing depends on and are not part of this plan.
+
 ## Portability
 
 Capture is Linux-only: it drives a systemd user unit and a desktop grabber. The panel builds wherever Qt 6 does, and everything it shows comes from the frame directory. `docs/PORTABILITY.md` has per-distribution install steps, the measured Ubuntu 24.04 result, the Windows assessment and what a port would need.
@@ -445,6 +465,7 @@ A wrong grabber shows up as `no working screenshot tool (tried: …) — desktop
 ```
 bin/daylapse              the capture loop, frame store and video build
 bin/daylapse-index        OCR, fingerprints, sessions and search (python3, stdlib only)
+bin/daylapse-move         carry text, config and screens to another machine
 gui/daylapse-gui.cpp      Qt 6 Widgets tray panel (single file, no moc)
 focusd/daylapse-focusd.cpp D-Bus receiver for window titles (Plasma)
 kwin/daylapse-focus/      KWin script that reports the active window
@@ -453,6 +474,9 @@ systemd/                  user units for capture and the focus receiver
 examples/daylapse.conf    annotated settings file
 docs/screenshot.png       the panel in use
 docs/PORTABILITY.md       per-distribution install, Windows and macOS assessment
+docs/MOVING.md            carrying an archive to another machine
+docs/FUTURE.md            designed and not built: plain-file archive, retention over years
+SPEC.md                   the agent-facing specification: contracts, decisions, pitfalls
 Makefile                  build, install, clean
 ```
 

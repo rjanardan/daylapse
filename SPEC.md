@@ -1083,6 +1083,23 @@ to find the seam.
 | a new column in the frames list | `framesList_` population in `refreshFrames()` and the corresponding field in `daylapse-index meta --json` |
 | different ribbon geometry | the `k*` constants at the top of the `Ribbon` class; `kRibbonH` is derived |
 | a different zoom ladder | `zoomBy()`'s `steps[]` |
+| a perpetual archive format, or a retention policy | `docs/FUTURE.md` — designed, not built; §18.1 below |
+
+### 18.1 Designed and deliberately not built
+
+`docs/FUTURE.md` holds two designs with their measurements, so nobody re-derives them:
+
+1. **Plain-file archive.** `day.json` per day as the source of truth for titles, OCR,
+   labels, notes, planner and tasks; the database demoted to a disposable cache holding
+   the full-text index and change fingerprints. A frame's identity becomes day folder plus
+   timestamp, which removes the absolute-path rewrite that `daylapse-move --root` exists
+   to do. The cheap first step is `daylapse export --json`, which needs no change to the
+   storage engine.
+2. **Retention over years.** Measured: 253 kB per frame, 87 MB per day at 60 s cadence,
+   ~63 GB for two years. Zip saves 21 %, recompression to 1 280 px / q70 saves 62 %,
+   keeping only the collage and text saves 97 %. **The daily collage is the durable
+   picture** (1.5–2.2 MB, 0.7 GB a year); day videos are a CLI extra that nothing depends
+   on and are excluded from the plan.
 
 ---
 

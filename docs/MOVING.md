@@ -74,6 +74,10 @@ daylapse-move import daylapse-everything.tar.gz --root /home/other/Videos/daylap
 It rewrites the stored prefix in both `frames.path` and `notes.frame_path` and reports how
 many rows it changed. Measured on a real move: 1 359 rows (1 348 frames + 11 frame notes).
 
+This rewrite exists only because a database row stores an absolute path. A design that
+would retire it — a `day.json` per day, with frames identified by folder and timestamp — is
+written up in [FUTURE.md](FUTURE.md).
+
 Screens on an external disk that is not always mounted: point `--root` at the mount point
 and paste the same path into `~/Videos` as a symlink, or the panel will show an empty
 preview while the drive is away.
