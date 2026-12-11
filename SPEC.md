@@ -1,0 +1,837 @@
+# daylapse — build specification
+
+A handover document. It states what the program must do, how it is put together, and
+why each decision was made the way it was. Someone reading only this file should be
+able to modify, extend or rebuild the code without breaking its promises.
+
+Written 2026-12-11 against **v1.16.2**. When the code and this document disagree, the
+code is the accident and this document is the intent: reconcile them, and change
+whichever is wrong in the same commit.
+
+---
+
+## 0. How to use this document
+
+**If you are an agent picking this up cold**, read sections 1–4 and 9 before touching
+anything. They carry the promises and the interaction contract. Then:
+
+1. Run `make && make install` and confirm the three units below are `active`.
+2. Read `README.md` for the user-facing surface; this file does not repeat it.
+3. Change one behaviour per commit, tag it, and put the reason in the commit body.
+4. Verify with evidence, not with "it should work" — section 15 says what counts.
+
+**Writing rules for this repository.** Commit bodies and this file explain *why*; the
+README explains *what*. No marketing language, no claims about behaviour that was not
+observed. If a thing was not exercised, say so in the commit body and in section 17.
+
+---
+
+## 1. What daylapse is
+
+A daily record of a screen. It takes a screenshot every minute, keeps the frames as
+JPEG files, reads the top strip of each frame with OCR (optical character recognition)
+into SQLite with full-text search, and puts a panel on the desktop that shows the day
+as a list of moments with an image preview and a one-line comment per frame.
+
+Under the list sits a **ribbon**: one horizontal axis carrying what was captured and
+what was planned, so a plan and the screen it produced sit on the same line.
+
+Every artefact is local. There is no network code in any of the three programs.
+
+**Who uses it.** One person, on one laptop, in one timezone (Asia/Kolkata). The design
+tolerates other timezones but has only been exercised in IST (UTC+05:30).
+
+---
+
+## 2. Non-negotiable constraints
+
+These came from the user directly. Breaking one is a defect, not a design choice.
+
+| # | Constraint | Why it exists |
+|---|---|---|
+| C1 | **No network code anywhere.** No telemetry, no sync, no upload. | The archive is a record of a person's screen; it never leaves the machine. Do not add a feature that posts, fetches or phones home. |
+| C2 | **Video building stays on the command line.** No Build button, no video list in the panel. | The user runs `daylapse build` himself when he wants a day as a file. A GUI button invites accidental long jobs. |
+| C3 | **The panel never owns a capture loop.** It drives `systemctl --user` and signals only. | Two capture loops would double the archive and fight over filenames; the systemd unit is the single owner. |
+| C4 | **Capture starts on its own; the panel is a viewer and editor.** | The record must survive the panel being closed, crashed or never started. |
+| C5 | **Tasks are plain `- [ ]` / `- [x]` lines**, in a note or in a planner entry. | The user's own convention; anything else needs a separate task database and a second place to look. |
+| C6 | **Times are typed; the arrow keys only nudge by 15 minutes.** | Typing `13:00 - 14:00 lunch` is exact and fast; arrows serve the common small correction. Nothing snaps a typed time to the half-hour grid. |
+| C7 | **Deletion is the user's action.** The tools do not remove frames, notes, planner rows or collages on their own. | A journal that silently loses entries is worthless. Offer a command; let the person run it. |
+| C8 | **A second panel launch hands over to the running one and exits 0.** | One archive, one window. Two panels would show two different days. |
+
+---
+
+## 3. System map
+
+```
+                      ┌──────────────────────────────────────────────┐
+                      │  systemd --user                              │
+                      │                                              │
+  interval ──────────►│  daylapse.service      daylapse capture      │
+  (60 s default)      │   Type=simple, Restart=always                │
+                      │        │                                     │
+                      │        ▼                                     │
+                      │  spectacle / grim / maim / gnome-screenshot  │
+                      │        │                                     │
+                      │        ▼                                     │
+                      │  ~/Videos/daylapse/frames/YYYY-MM-DD/        │
+                      │         YYYYMMDD-HHMMSS.jpg  + index.tsv     │
+                      │                                              │
+                      │  daylapse-focusd.service                     │
+                      │    ← KWin script daylapse-focus (D-Bus Note) │
+                      │    → ~/.local/share/daylapse/focus.log       │
+                      │                                              │
+                      │  daylapse-gui.service                        │
+                      │    panel: Qt6, single file, ~3.5k lines      │
+                      └───────────────┬──────────────────────────────┘
+                                      │ reads frames, writes DB rows
+                                      ▼
+     bin/daylapse-index  ──── OCR ────►  ~/.local/share/daylapse/daylapse.db
+     (Python, stdlib + sqlite)            frames / frames_fts
+                                          notes  / notes_fts
+                                          todos
+                                          slots  / slots_fts
+                                          meta
+```
+
+| Piece | Language | File | Job |
+|---|---|---|---|
+| capture loop | bash | `bin/daylapse` | grab a frame every interval, detect the grabber, build videos, thin CLI |
+| indexer | Python 3 stdlib + sqlite3 + ImageMagick + tesseract | `bin/daylapse-index` | OCR, search, notes, todos, planner slots, collages, export, JSON for the panel |
+| panel | C++20, Qt6 Widgets + Network | `gui/daylapse-gui.cpp` | one window: search, frames list, preview, ribbon and planner, tray icon |
+| focus logger | C++20, Qt6 DBus + Core | `focusd/daylapse-focusd.cpp` | receive window activations from KWin, append to `focus.log` |
+| KWin script | JavaScript (KWin API) | `kwin/daylapse-focus/contents/code/main.js` | call `org.daylapse.Focus.Note(class, title)` on activation |
+| units | systemd user units | `systemd/*.service` | run the three daemons in the graphical session |
+
+Two programs write; the panel writes only through the indexer's CLI, never by opening
+SQLite itself. That keeps one schema owner.
+
+---
+
+## 4. Runtime layout
+
+| Path | Contents |
+|---|---|
+| `~/Videos/daylapse/frames/YYYY-MM-DD/` | the day's frames, `YYYYMMDD-HHMMSS.jpg`, plus `index.tsv` written by the capture loop |
+| `~/Videos/daylapse/*.mp4` | videos built by `daylapse build` (never by the panel) |
+| `~/Videos/daylapse/collages/YYYY-MM-DD.png` | one collage per day, built on demand |
+| `~/.local/share/daylapse/daylapse.db` | SQLite: the index, notes, tasks, planner |
+| `~/.local/share/daylapse/focus.log` | `epoch<TAB>window-class<TAB>title`, one line per activation change |
+| `~/.local/share/daylapse/daylapse.png` | icon the panel writes into the icon theme on first start |
+| `~/.config/daylapse/config` | capture settings: `interval`, `fps`, `grabber`, `dir`, `out` |
+| `~/.config/daylapse/gui.ini` | panel layout preference: `framesWidth` |
+| `$XDG_RUNTIME_DIR/daylapse-gui.sock` | the panel's single-instance socket and IPC endpoint |
+
+**Absolute socket path, deliberately.** Qt resolves a bare socket name against
+`TMPDIR`, so a launcher, a terminal with `TMPDIR` set, and a systemd-started panel
+would look in three different directories and start three panels. The path is built
+from `XDG_RUNTIME_DIR` (falling back to `/tmp`).
+
+**Stale socket rule.** After a killed panel the socket file remains. The launcher
+retries the connection for about two seconds before taking over, so a crashed panel
+does not turn the next launch into a second instance.
+
+---
+
+## 5. Data model
+
+SQLite, WAL not required, one writer (the indexer), readers (the panel via CLI).
+
+```sql
+frames(id INTEGER PRIMARY KEY, day TEXT, epoch INTEGER, path TEXT UNIQUE,
+       app TEXT, title TEXT, url TEXT, fp BLOB, changed INTEGER DEFAULT 1,
+       full_ocr INTEGER DEFAULT 0, label TEXT NOT NULL DEFAULT '')
+frames_fts(body, day UNINDEXED, epoch UNINDEXED, frame_id UNINDEXED, path UNINDEXED)
+       -- fts5, tokenize='unicode61'
+
+notes(id INTEGER PRIMARY KEY, day TEXT, epoch INTEGER, frame_path TEXT DEFAULT '',
+      kind TEXT DEFAULT 'frame',            -- 'frame' | 'day'
+      text TEXT NOT NULL, created INTEGER, updated INTEGER,
+      UNIQUE(frame_path, kind))
+notes_fts(body, day, epoch, frame_path, note_id)
+
+todos(id INTEGER PRIMARY KEY, text TEXT UNIQUE, day TEXT, epoch INTEGER,
+      frame_path TEXT DEFAULT '', done INTEGER DEFAULT 0,
+      created INTEGER, done_at INTEGER)
+
+slots(id INTEGER PRIMARY KEY, day TEXT, start INTEGER, end INTEGER,
+      text TEXT NOT NULL, done INTEGER DEFAULT 0,
+      created INTEGER, updated INTEGER,
+      state TEXT NOT NULL DEFAULT 'planned')  -- 'planned' | 'done' | 'missed'
+slots_fts(body, day, epoch, frame_id-ish columns)
+
+meta(k TEXT PRIMARY KEY, v TEXT)
+```
+
+**Invariants**
+
+- `frames.day`, `notes.day`, `slots.day` are **local calendar dates as `YYYY-MM-DD`
+  strings**, derived from the file's own name or from a `QDate`, never from
+  `epoch / 86400`. In IST a `epoch / 86400` division lands on the previous date for
+  the first 5½ hours of the day, and truncation toward zero makes it worse for
+  negative offsets. This produced a real, user-visible off-by-one-day bug in the
+  planner; see P2 in section 13.
+- `slots.start` and `slots.end` are epoch seconds *inside the slot's own day*.
+  `end > start` always; the CLI and the panel both refuse `end == start`.
+- `notes` has at most one row per `(frame_path, kind)`; a note is edited, not stacked.
+- `frames.label` holds a human rewrite of the auto title. An empty label means "use
+  the automatic title"; the indexer falls back to site, then app, then nothing.
+- `todos.text` is unique: `- [ ] call the bank` in two notes is one task.
+
+**Why a single `slots` table with a `state` column** rather than three tables: the
+three states (planned, done, missed) are the same block of time seen at different
+moments, and the planner draws them in one lane. Note that the C++ member is named
+`plans`, not `slots` — `slots` is a Qt keyword macro and will not compile as a member
+name.
+
+---
+
+## 6. Component: capture (`bin/daylapse`, bash)
+
+**Detects a grabber and proves it** with a real capture before starting the loop:
+`spectacle` (KDE), `grim` (wlroots Wayland), `maim` (X11), `gnome-screenshot`. `auto`
+tries them in that order.
+
+**Loop:** every `interval` seconds, write
+`frames/YYYY-MM-DD/YYYYMMDD-HHMMSS.jpg` and append a row to that day's `index.tsv`.
+Skipping frames when the screen is asleep is left to the session (the unit is
+`PartOf=graphical-session.target`); a failed grab logs and continues rather than
+exiting, so a locked screen does not end the day.
+
+**Settings load last-wins:** built-in defaults → `~/.config/daylapse/config` →
+`DAYLAPSE_*` environment → command-line flags. `daylapse config set key value` writes
+the file and the panel restarts the unit so the change applies.
+
+**Pause is a signal**, not a second state machine: the panel sends `SIGSTOP` to the
+unit's main process and `SIGCONT` to resume. The panel reads the state back with
+`systemctl --user show -p ActiveState -p MainPID --value` plus `ps -o stat= -p PID`
+and treats a `T` state as paused. One `systemctl` call for both properties, because
+the poll runs every few seconds.
+
+**Other subcommands:** `build` (frames → mp4 via ffmpeg), `status`, `size`, `doctor`,
+`search`, `index`, `note`, `todo`, `export`, `collage`, `slot`, `label`, `config`.
+`doctor` is the thing to run when capture is silently failing: it checks the session
+type, the grabber, the output directory and the unit.
+
+---
+
+## 7. Component: indexer (`bin/daylapse-index`, Python)
+
+### 7.1 OCR and the text index
+
+One pass per frame over **the top strip only** — `STRIP_HEIGHT = "14%"` of the frame
+height — which on a 1080p screen covers title bar, tab strip and address bar. Full
+OCR exists (`--full`, `frames.full_ocr`) but costs about ten times more and is not the
+default. Failure to read a strip is not an error; the frame simply has no text.
+
+`parse_strip()` turns the strip text into `(title, url)` by word quality: the strip
+holds icons, tab titles and an address bar at once, so the title is chosen by scoring
+tokens rather than by position. `word_score()` prefers dictionary-like words over
+short tokens and punctuation runs.
+
+Each frame also stores `fp` (a fingerprint of the strip, used to decide whether the
+text changed) and `changed`, which lets the panel leave a repeated title blank in the
+list and OCR skip unchanged frames.
+
+### 7.2 Search
+
+`search "words"` scores the FTS5 hits and groups consecutive frames into **sessions**:
+a session ends after `SESSION_GAP = 300` seconds of silence, or when the site or
+application changes. A session reports its span, duration and frame count — "when did
+I…" wants a sitting, not two hundred rows.
+
+### 7.3 Notes and tasks
+
+`note --frame F|--day D [TEXT]` writes or clears a note. Any `- [ ] text` or
+`- [x] text` line inside a note becomes a row in `todos`; that is the only task
+syntax, and `daylapse todo add` writes the same table.
+
+### 7.4 Planner slots
+
+`slot add|ls|done|undone|missed|miss|state|move|rm|edit`.
+
+- `add "09:00-10:00 text"` parses the range in minutes since midnight and stores
+  epochs inside that day. A bare `09:00-10:00` with no text is allowed.
+- `state ID planned|done|missed` is what the panel's right-click menu calls.
+- `move ID MINUTES` shifts a block, preserving its span, clamped inside its own day
+  with `latest = max(base, end_of_day - span)` so a block can sit at `23:00–00:00`
+  or `00:00–01:00` and never outside the day.
+- `edit ID "10:00-11:00 text"` rewrites both range and words.
+
+### 7.5 Collage
+
+`collage [day] [--cells N] [--cols N] [--width PX] [--list] [--json]`.
+
+Selection is four steps, in order, because "one frame per bucket" produces nine
+pictures of the same window:
+
+1. Collapse runs whose neighbouring frames have mean pixel difference ≤ 2 (the same
+   screen, still).
+2. Split the surviving frames into equal-count buckets across the day.
+3. From each bucket take the frame farthest from the frames already picked.
+4. Prefer a frame from a window or site not yet represented.
+
+Captions are drawn with ImageMagick: `site · tidied title · app`. **Pass a font file,
+not a font name** — `-list font` advertises `DejaVu-Sans`, but `-annotate` with that
+name draws nothing and exits 0 (see P4).
+
+### 7.6 Export and JSON
+
+`export [day]` writes one markdown file per day: planner entries as
+`- 09:00 - 10:00 text` (the shape Obsidian's Day Planner understands), then notes and
+tasks. `meta --day D --json` is the panel's data source for a day: per-frame
+`label/url/note/changed` plus `day_note` and `todo_count`.
+
+---
+
+## 8. Component: the panel (`gui/daylapse-gui.cpp`)
+
+One `main()` file, no headers, no moc: a handful of classes in an anonymous namespace,
+all painted by hand. Qt6 Widgets and Qt6 Network (for the local socket only). Roughly
+3,500 lines at v1.16.2.
+
+### 8.1 Window layout
+
+```
+┌───────────────────────────────────────────────────────────────────────────────┐
+│ [▶ Start] [⏸ Pause] [⏹ Stop]  Capturing  60 s · 4 s ago  [Tasks (4)]           │  row 1
+│ [Frames] [Collage] [2026-12-11 (241) ▾]  [⏱ 60 s]                              │  controls
+├───────────────────────────────────────────────────────────────────────────────┤
+│ Frames  📁                    │ when did I…   course, document, site (Ctrl+F)   │  row 2
+│                               │                                  [🔍 Search]    │  find
+├───────────────────────────────┼───────────────────────────────────────────────┤
+│ Frames today — 2026-12-11  All ✎ Edited │ Preview            [−] [Fit] [+]      │
+│ 13:10 daylapse — Capturing    │ ┌───────────────────────────────────────────┐   │
+│ 13:11                         │ │                                           │   │
+│ 13:12  com.nousresearch.hermes│ │            the selected frame             │   │
+│ …                             │ └───────────────────────────────────────────┘   │
+│                               │ 13:12 · 241 of 241 · com.nousresearch.hermes    │
+├───────────────────────────────┴───────────────────────────────────────────────┤
+│ Today — 2026-12-11, first frame 00:31      [Today] [Fit day] [−] [+]           │
+│ captured  ████████████████▌   ▁▁▁▁▁▁▁▁▁▁▁  ██████████████████                  │
+│ planner   [✓ 13:00–14:00 Lunch break] [14:00–16:00 Sleep]                       │
+│           00    04    08    12    16    20    24                                │
+└───────────────────────────────────────────────────────────────────────────────┘
+```
+
+Two rows of chrome above the panes, not three: transport, state, list switches, day
+selector and interval share row 1; the folder icon for the frames directory, the search
+field and the Search button share row 2. The path is a tooltip, not a label.
+
+### 8.2 Row 1 (controls)
+
+`Start` (`Ctrl+Return`), `Pause` (`Ctrl+P`), `Stop`; the state word in red (capturing),
+amber (paused) or plain (stopped); `60 s · 4 s ago`; `Tasks (N)`; `Frames` / `Collage`
+(checkable, exactly one on); the day selector; the interval spin box.
+
+The detail text after the state word is written as short tokens (`60 s · 4 s ago`) and
+elides when the row is full. The grabber name and the unit state live in that label's
+tooltip, because they are configuration rather than a live reading. When the systemd
+unit is missing the state word itself says `· no unit` instead of adding a third token
+that would elide.
+
+**Minimum width matters.** This row decides the window's minimum width. It was 8
+controls plus a path string; the first version pushed the minimum from 1120 to 1168 px,
+because Qt widens the window rather than overlapping. The fix was to replace the word
+"Interval" with a clock glyph and allow the day selector to be narrower. Re-measure
+`xdotool getwindowgeometry` after any change here.
+
+### 8.3 Row 2 (find)
+
+`Frames` label, then a folder icon whose tooltip is the full frames directory, then the
+search field, then `Search`. The field starts **under the `All` chip** in the frames
+header, and its offset is read from the widget:
+
+```cpp
+const int target = filterAll_->mapTo(this, QPoint(0, 0)).x();
+const int base   = split_->mapTo(this, QPoint(0, 0)).x();
+searchLeft_->setFixedWidth(target - base - 6);   // less the row's spacing
+```
+
+Hand-derived offsets drifted by 2 px every time the splitter handle changed width.
+
+### 8.4 Frames pane
+
+One row per frame: `HH:MM` plus what the screen was about. **A run of the same title is
+written once, at the frame where it starts**; the rows beneath keep only their time, so
+a change of window is the only thing that draws the eye. `✎` marks a row with a note;
+`All` / `✎ Edited` filter.
+
+Sizing rules:
+
+- The column is a splitter child between **320 and 760 px**, default 470, remembered in
+  `gui.ini` as `framesWidth`. It keeps a 10 px right margin so rows clear the divider.
+- `QListView::Fixed` resize mode and `AdjustIgnored`: the column never widens to fit the
+  longest row, which used to make it jump when the filter changed the header text.
+- The filter buttons have fixed widths and the header label has `Ignored` size policy,
+  for the same reason.
+- The preview takes whatever is left, with a floor of 320 px.
+
+Editing a row's text: double-click opens a `QLineEdit` in place; Enter or leaving
+saves, `Esc` cancels, an empty field restores the automatic title. `Ctrl+S` commits.
+
+### 8.5 Preview pane
+
+Title row: `Preview` on the left, `− / Fit / +` on the right, then the frame, then a
+caption `HH:MM · N of M · label`.
+
+`zoom_` is 1.0 at fit. Above 1.0 the image is clipped and a drag pans; below 1.0 it is
+drawn smaller and centred. `Ctrl+wheel` zooms. The caption appends the percentage when
+not fitted. **The pan is clamped in the paint**, not in the drag handler, so a runaway
+drag, a zoom change or a narrower pane can never leave the frame somewhere unreachable.
+
+Double-click opens the original file with the desktop handler.
+
+### 8.6 Ribbon and planner
+
+Constants: `kPadTop 4`, `kCapH 14` (capture lane), `kGap 4`, `kPlanH 30` (planner lane),
+`kRulerH 16`, `kSlotSecs 1800` (a cell is 30 minutes). Zoom is `pxh_` in px/hour with
+steps `{24, 40, 60, 90, 120, 180}` (default 60); `Fit day` uses `viewportWidth / 24`;
+`Today` jumps to today **and** fits 00:00–24:00 across the window.
+
+Wheel pans one hour, `Shift+wheel` one day, `Ctrl+wheel` zooms. Day labels stick to the
+viewport edge while their day is on screen.
+
+- **Capture lane (read-only):** blue where frames exist, amber where capture was paused,
+  empty where the machine was idle or asleep. A click jumps the frames list to that
+  minute, on any day of the fortnight, and switches the panel to that day.
+- **Planner lane:** 30-minute cells. Click an empty cell to type an entry; press and
+  drag across cells for a range; press on an existing block to **select** it, and
+  double-click to edit it. Selected blocks carry a highlight ring and take the
+  keyboard: `←` / `→` shift start and end together by 15 minutes, `Ctrl+D` toggles
+  done, `Esc` clears the selection.
+- **Right-click** a block: mark done / missed / planned, edit, or delete.
+- The ruler labels each day's end as **24**, right-aligned, and later days do not print
+  their own `00` on that same edge (they collided into `2400`).
+- Hovering an empty cell outlines it and shows `12:00–12:30` in a chip above the
+  pointer and in the toolbar; hovering a block reports the block's own span. Blocks use
+  an "i" cursor, not "?", because What's This reads as "something is wrong".
+
+Editing rules in the planner, all of which have been broken at least once:
+
+| Situation | Behaviour | Why |
+|---|---|---|
+| Click a block | select only, no editor | the arrows need a selection, and an editor on the first click eats them |
+| Double-click a block | open the inline editor | one deliberate gesture for a destructive-ish action |
+| Click an empty cell, no drag | create a 30-minute entry | `end == start` is a typo, not a 24-hour block (see P3) |
+| Type `06:00 - 06:30 text` | exact range, text is the label | typing is the escape hatch for anything the grid cannot express |
+| `Esc` in the editor | close and write nothing | see P5 — needs both a cancel flag and a scoped shortcut |
+| `Enter` / leaving the box | save | the common case is a save |
+
+### 8.7 Autosave of the day note
+
+There is no Save button and no note box under the preview: the words live on the frame
+rows. Saving happens 700 ms after typing stops, on focus-out, on close and on quit. A
+background save must never reload the editor — the reload put the caret back at the
+start of the line while the user was still typing. Reload only when the text actually
+changed, and put the caret at the end when it does.
+
+### 8.8 Tray and window behaviour
+
+Closing hides to the tray with a one-time message; the panel keeps running. `quit`
+through the socket or the tray menu ends it. The window is
+`QMainWindow` with a status bar that carries transient messages (selected range,
+preview zoom, frames width, "no collage yet").
+
+---
+
+## 9. Panel interaction contract
+
+These are the rules a user of this program has learned. Keep them.
+
+1. **One time axis.** Plans and captures share the ribbon's x axis. A separate planner
+   widget was rejected: the whole point is that a plan and the screen it produced line
+   up.
+2. **Selection is the state the keyboard acts on.** Click selects; double-click edits;
+   `←`/`→` nudge the selected block; `Esc` clears the selection.
+3. **Esc means "leave without writing"** in every inline editor — planner and frames
+   list alike — whatever the key did before.
+4. **Enter and leaving the box mean save.** The panel is a place to jot; nothing may
+   depend on the person remembering a keystroke.
+5. **Nothing snaps typed input.** 30-minute cells are a click grid, not a constraint on
+   what can be stored.
+6. **A block never leaves its day.** Start ≥ 00:00, end ≤ 24:00, span preserved.
+7. **Selecting a day means the same thing in both panes**: in `Collage`, the day
+   selector picks (and builds) that day's collage row; the selector stays visible in
+   both panes so the row of buttons never slides sideways.
+8. **The panel never blocks on the indexer for long.** Every heavy call is a request to
+   a local process, and the status bar says what is happening ("building … (2 of 3)").
+
+---
+
+## 10. IPC surface
+
+The panel listens on `$XDG_RUNTIME_DIR/daylapse-gui.sock` (newline-delimited commands).
+A second launch connects, sends its request, and exits 0.
+
+| Command | Effect |
+|---|---|
+| `show` / `hide` / `toggle` / `quit` | window and process control |
+| `tasks` / `collage` | open the tasks dialog / the collage pane |
+| `filter\tall\|notes` | run a filter |
+| `pane\tframes\|collage` | switch the right-hand list pane |
+| `day\tYYYY-MM-DD` | open a day (picks its collage row in the collage pane) |
+| `search\tTEXT` / `clear` | run a search / return to today |
+| `slot\tHH:MM\tSECONDS` | create an entry at that time |
+| `slot-select\tHH:MM` | select the block covering that time, keyboard focus on the ribbon |
+| `slot-state\tHH:MM done\|missed\|planned` | same as the right-click menu |
+| `note\tTEXT` | set the day note (used because Plasma's remote-control portal eats synthetic keystrokes) |
+| `label\tPATH\tTEXT` / `label-edit` | rewrite one frame's line |
+| `frames-width\tN` | same as dragging the splitter handle |
+| `zoom\tN` | preview zoom percent |
+| `ribbon-click\tHH:MM` / `ribbon-dclick\tHH:MM` | **debug only** (`DAYLAPSE_GUI_DEBUG=1`): post the QMouseEvent a click would deliver |
+| `preview-drag\tdx,dy` | **debug only**: post press/move/release to the preview |
+
+Command-line flags mirror these: `--pane=`, `--day`, `--search=`, `--slot-select`,
+`--slot-state`, `--frames-width`, `--note`, `--collage`, `--filter=`, plus the debug
+probes.
+
+**Why the debug probes exist.** This session runs KDE Plasma 6 on Wayland with XWayland
+for Qt test instances. `xdotool mousemove` is rerouted mid-drag, `computer_use`
+background input is refused on the surface, and synthetic keystrokes are unreliable.
+A probe that calls `QCoreApplication::sendEvent` with a real `QMouseEvent` exercises
+the same handlers and leaves a log line saying which branch ran. Gate every probe on
+`DAYLAPSE_GUI_DEBUG` so it never becomes an API.
+
+---
+
+## 11. Component: focus logger
+
+The KWin script `daylapse-focus` calls `org.daylapse.Focus.Note(class, title)` on every
+window activation; `daylapse-focusd` appends `epoch<TAB>class<TAB>title` to
+`focus.log`, dropping repeats. The indexer joins it against frame timestamps; the panel
+uses it for session apps. `make enable-kwin-script` turns the script on and reconfigure
+KWin. Without it the archive still works — OCR supplies the titles — but application
+names are rougher.
+
+No `Q_OBJECT` and no moc in the daemon: `QDBusVirtualObject` takes the message
+directly.
+
+---
+
+## 12. Decision log
+
+Numbered so a later change can say "supersedes D12" instead of rewriting history. Each
+entry is decision · why · what was rejected.
+
+**D1 — One time axis for plans and captures.** Capture lane above planner lane, one
+scroll area, one zoom. *Why:* a plan means little unless you can see the screen it
+produced at the same x. *Rejected:* a separate planner list, which is what every task
+app does and which loses the alignment.
+
+**D2 — Planner storage is `slots(day, start, end, text, state)`.** Epoch seconds,
+`end > start`, one row per block. *Why:* exact ranges and a single lane need explicit
+end times, not durations that drift. *Rejected:* a duration column (two ways to
+express the same thing), and a half-hour index (typed times are not on the grid).
+
+**D3 — 30-minute cells are a click grid only.** *Why:* clicking must be quick, typing
+must be exact. *Rejected:* snapping typed times to 30 minutes.
+
+**D4 — Arrow keys nudge by 15 minutes; everything else is a retype.** *Why:* the user's
+own split, stated plainly: "if I have to move more granular or far, I will directly
+enter new time in that". *Rejected:* modifier-drag, ribbon-edge handles, a time picker
+dialog.
+
+**D5 — Click selects, double-click edits.** *Why:* the first click used to open the
+editor, so every attempt to nudge a block went into the text field. *Rejected:* a
+smaller edit affordance inside the block (too fiddly at 30 px height).
+
+**D6 — Selection survives a reload.** The ribbon re-finds its selected id after the
+data refresh that follows a move. *Why:* without it a block could be nudged exactly
+once.
+
+**D7 — Esc must beat focus-out.** Cancelling needs an explicit flag, because hiding a
+focused editor fires `FocusOut` first, and that path saves.
+
+**D8 — A window-wide Escape shortcut is a trap.** It is handled before the focused
+widget's key events, so it swallowed Escape inside the inline editors and the text was
+committed on focus-out. The search-clearing shortcut now lives on the search box with
+`Qt::WidgetShortcut`.
+
+**D9 — A click without a drag is a 30-minute entry; `end == start` is rejected.**
+*Why:* a press and release inside one cell produced a zero-length range that the display
+rendered as a 24-hour block. *Rejected:* treating zero length as 24 h.
+
+**D10 — Hover needs a named readout, not just a highlight.** A chip at the pointer plus
+the same range in the toolbar. *Why:* between 08:00 and 12:00 there are eight identical
+cells; a highlight alone does not say which one.
+
+**D11 — Blocks get an "i" cursor.** *Why:* "?" (What's This) reads as "something is
+wrong".
+
+**D12 — Autosave, and autosave must not reload the editor.** 700 ms debounce, focus-out,
+close, quit. *Rejected:* a Save button; `Ctrl+S` bound to saving (it used to stop the
+day's capture, which is a trap).
+
+**D13 — The day note is the frame's own line, not a separate box.** *Why:* the box cost
+height that the image needs, and the annotation belongs to the moment. Tasks are
+`- [ ]` lines inside that text.
+
+**D14 — Repeated titles are written once in the list.** *Why:* a column of
+`daylapse — Capturing` 200 times hides the two rows that matter.
+
+**D15 — The frames column is a splitter between 320 and 760 px, default 470,
+remembered in `gui.ini`.** *Why:* an annotation needs room; the preview can afford to
+shrink. Two guards were needed: `setSizes` before the first layout pass is discarded
+(so restore from a timer after `show()`), and `setSizes` emits `splitterMoved`, so a
+handler that saves the width writes its own clamped value back unless programmatic
+sets carry a flag.
+
+**D16 — The frames list never sizes itself.** `QListView::Fixed` +
+`AdjustIgnored` + fixed-width filter chips + `Ignored` header. *Why:* the column used
+to jump when the filter text changed, which is worse than a column you cannot drag.
+
+**D17 — The day selector stays visible in both panes.** *Why:* hiding it moved every
+button after it, which reads as the toolbar jumping. In the collage pane it selects
+that day's collage row, building it first if missing.
+
+**D18 — Two rows of chrome, not three.** Transport + state + switches + selector +
+interval on one line; folder icon + search on the next. *Why:* three rows of controls
+cost the panes ~30 px of height for no information. Path moved into a tooltip.
+
+**D19 — Search field starts under the `All` chip, offset read from the widget.**
+*Why:* two hand-derived offsets drifted 2 px when the splitter handle was thinned.
+
+**D20 — Small controls carry a hairline border.** 1 px `palette(mid)`, 4 px corners,
+`palette(highlight)` on hover and focus; the interval caption became a clock glyph.
+*Why:* flat text in a strip reads as a label, and the row needed every pixel it could
+get to stay at 1120 px.
+
+**D21 — Splitter handle is 4 px.** *Why:* 6 px of grey read as a pane border rather than
+a grip.
+
+**D22 — `Today` fits the day; `Fit day` toggles that fit against 60 px/h.** *Why:* a
+button named after the view should set the view's scale; it used to only scroll.
+*Rejected:* leaving `Today` as a pure scroll and adding a third button.
+
+**D23 — The ruler labels the day's end as 24, and later days drop their `00`.** *Why:*
+a fitted day that stops at "20" looks cut, and drawing both labels on one edge produced
+`2400`.
+
+**D24 — Preview zoom 0.5×–4×, steps of 1.25, pan clamped in the paint.** *Why:* reading
+small text shouldn't require opening the file; clamping in the paint covers drags, zoom
+changes and pane resizes in one place.
+
+**D25 — Collage selection is four steps, not buckets alone.** Collapse still runs,
+then equal buckets, then farthest-from-picks, then prefer unrepresented window/site.
+*Why:* nine pictures of the same window is not a summary of the day.
+
+**D26 — Collage pane builds missing days in batches of six, newest first**, and its
+list is the union of days with frames and days with collages. *Why:* an absent PNG must
+be visible, not hidden.
+
+**D27 — ImageMagick must be given a font file.** *Why:* `-list font` advertises
+`DejaVu-Sans`, but `-annotate` with that name draws nothing and exits 0. The code
+carries a candidate list (`DejaVuSans.ttf`, Liberation, Adwaita, macOS Helvetica,
+Windows Segoe UI) and works with both `magick` (v7) and `convert` (v6).
+
+**D28 — Local days come from date strings, never from `epoch / 86400`.** *Why:* IST is
++05:30, so the division lands on the previous day for the first 5½ hours, and truncation
+toward zero makes negatives worse. This shipped as an off-by-30-minutes bug in the
+planner before it was found.
+
+**D29 — The panel drives systemd, never a capture loop.** Pause is `SIGSTOP`, resume
+`SIGCONT`, state read from `ActiveState` + `MainPID` + `ps -o stat=`. *Why:* one owner
+for the archive, and a record that survives the panel.
+
+**D30 — Video building stays on the CLI.** *Why:* user constraint C2.
+
+**D31 — Absolute socket path, with a two-second takeover retry.** *Why:* `TMPDIR`
+differences started multiple panels; a killed panel leaves a socket that makes the next
+launch fail.
+
+**D32 — The panel writes the database only through `bin/daylapse-index`.** *Why:* one
+schema owner; the panel remains a viewer with a thin editing surface.
+
+**D33 — Debug probes over `QCoreApplication::sendEvent`.** *Why:* synthetic input is
+refused or rerouted on this session; a probe reaches the same handlers and leaves
+evidence in the journal. Always env-gated.
+
+**D34 — Verification means evidence.** A change is done when a screenshot, a database
+row, or a journal line shows the new behaviour — not when the code compiles. Section 15
+lists what counts per area.
+
+**D35 — Never delete user data.** No automatic pruning of frames, notes, slots or
+collages; no "cleanup" that removes a day. Flag stale artefacts in the reply and let the
+person remove them.
+
+---
+
+## 13. Pitfalls already paid for
+
+**P1 — A widget created with `this` but never added to a layout sits at (0, 0).** The
+Tasks button rendered on top of the window title for a while. Every child must be
+added to a layout or explicitly positioned.
+
+**P2 — Day arithmetic.** See D28. Locate a day by
+`t >= day.start && t < day.start + 86400`, never by dividing.
+
+**P3 — Zero-length ranges.** A press and release inside a cell gave `start == end`,
+which rendered as 24 hours. Guard: a click without a drag is `start + 1800`; reject
+`end == start` on parse.
+
+**P4 — ImageMagick fonts.** See D27. The failure mode is an empty caption and exit code
+0, so verify by cropping a cell and looking at it, not by trusting the exit status.
+
+**P5 — Esc versus FocusOut.** Two mechanisms, both required: the `slotCancelled_` flag
+(because hiding a focused widget fires `FocusOut`, and that path saves) and the scoped
+shortcut (because a window-wide Escape never reaches the editor).
+
+**P6 — QString/QRegularExpression escaping.** A regex written inside a raw string with
+doubled backslashes (`R"(^\\s*...)"`) never matches; the planner's range parser silently
+fell through and every entry kept the click's range. Write the pattern once, add a
+debug self-check that prints a match on a known-good sample.
+
+**P7 — `slots` is a Qt keyword macro.** The planner member is `plans`.
+
+**P8 — `QJsonArray` has no `value(int)`.** Iterate or use `at()`.
+
+**P9 — A background save that reloads the editor moves the caret** to the start of the
+text. Compare before reloading.
+
+**P10 — Splitter restore ordering.** See D15.
+
+**P11 — Minimum window width.** A control row can push it silently; measure
+`xdotool getwindowgeometry` after layout changes.
+
+**P12 — Qt stylesheets with a border but no background** change the widget's look away
+from its siblings. Set `background: palette(button)` explicitly.
+
+**P13 — A stretch beside a flexible label starves the label.** Give the label the
+stretch itself.
+
+---
+
+## 14. Build, install, run
+
+```bash
+cd ~/github/daylapse
+make                       # build/daylapse-gui, build/daylapse-focusd
+make install               # ~/.local/bin, ~/.config/systemd/user, icon, desktop entry, KWin script
+systemctl --user daemon-reload
+systemctl --user enable --now daylapse.service daylapse-gui.service
+make enable-kwin-script    # optional: window titles via KWin
+systemctl --user enable --now daylapse-focusd.service
+```
+
+Dependencies: Qt6 Widgets, Network, DBus (`pkg-config`), a C++20 compiler, Python 3 with
+the standard library, `tesseract` for OCR, ImageMagick (v6 or v7), `ffmpeg` for videos,
+and one of `spectacle`/`grim`/`maim`/`gnome-screenshot` for capture.
+
+`daylapse doctor` checks the session, the grabber and the directories. It is the first
+command to run when nothing is being captured.
+
+---
+
+## 15. Verification recipes
+
+What counts as evidence for each area. A change is not done until one of these has been
+read, not assumed.
+
+| Area | How to prove it |
+|---|---|
+| capture | `ls -la ~/Videos/daylapse/frames/$(date +%F)` grows; `systemctl --user status daylapse.service` active; `daylapse status` |
+| OCR and search | `daylapse search "some words you know were on screen"` returns a session with a plausible span |
+| notes and tasks | `daylapse notes --day TODAY`; `daylapse todos` after writing `- [ ] thing` |
+| planner store | `bin/daylapse-index slot ls --day YYYY-MM-DD` and compare with the intended range |
+| planner UI | `DAYLAPSE_GUI_DEBUG=1` instance; journal lines `ribbon select id=`, `ribbon open id=`, `slot editor …`, `slot editor esc: cancelled`, `splitter moved: …`, `splitter: frames=…`, `preview pan: …` |
+| panel layout | screenshot the window (`import -window <id>`) and measure pixels in it; do not trust the stylesheet to have done what it says |
+| collage | `daylapse collage --list` for the picks, then delete-and-rebuild one day and compare file sizes |
+| export | `daylapse export TODAY` and read the markdown |
+
+**Driving a test instance.** A private runtime directory gives the test panel its own
+socket, so it does not hand over to the real one:
+
+```bash
+mkdir -m 700 /tmp/dl-test
+systemd-run --user --unit=dltest --collect \
+  --setenv=QT_QPA_PLATFORM=xcb --setenv=DISPLAY="$DISPLAY" \
+  --setenv=DBUS_SESSION_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS" \
+  --setenv=XDG_RUNTIME_DIR=/tmp/dl-test --setenv=DAYLAPSE_GUI_DEBUG=1 \
+  --setenv=PATH="$HOME/.local/bin:/usr/bin" "$HOME/.local/bin/daylapse-gui"
+pid=$(pgrep -x daylapse-gui | tail -1); win=$(xdotool search --pid $pid | head -1)
+import -window "$win" /tmp/shot.png
+```
+
+Then read the journal for the debug lines and read the database for the result. Kill the
+test instance afterwards and leave exactly one panel running.
+
+**What the debug environment logs:** `DAYLAPSE_GUI_DEBUG=1` turns on the ribbon and
+preview probes, the splitter geometry line at startup and the editor open/cancel lines.
+It must never change behaviour, only observation.
+
+---
+
+## 16. Versioning, commits, documentation
+
+- Versions are `1.MINOR.PATCH`, tagged `v1.MINOR.PATCH` and pushed with the branch
+  (`git push origin main wave1 --follow-tags`). A UI change that a person can see is a
+  minor bump; a fix or a pixel-level correction is a patch.
+- Commit subject: `<area>: <what changed in the imperative>`. Body: why, what was
+  rejected, and how it was verified — including the numbers when there are numbers.
+- Update `README.md` in the same commit when the user-facing surface changes. A stale
+  README is a defect (two bullets describing the removed status and transport rows
+  survived for days).
+- `.github/workflows/` needs `gh auth refresh -s workflow` before it can be pushed; the
+  file is currently untracked for that reason.
+- Do not rewrite history to hide a mistake; the pitfall list above exists because those
+  mistakes were recorded.
+
+---
+
+## 17. Portability and known limits
+
+- **Capture is Linux-specific**: systemd user units, `spectacle`/`grim`/`maim`/
+  `gnome-screenshot`, and the KWin title script.
+- **The panel has only been run on KDE Plasma 6 / Wayland with Qt on XWayland for test
+  instances.** The XFCE capture branch (`maim`/`grim`) and the GNOME `gnome-screenshot`
+  path exist in code and have never been exercised. Do not describe them as working.
+- **The collage and export paths are portable** in principle — ImageMagick plus
+  standard-library Python, with the v6/v7 split and a font-file candidate list for
+  macOS and Windows — but only Linux has been run.
+- **`Ctrl+wheel` preview zoom is wired but was not exercised** (wheel delivery is
+  refused on this session, like synthetic drags). The buttons and the pan path are
+  verified.
+- **The OCR strip is tuned for a 1080p screen at typical scaling.** `STRIP_HEIGHT` is
+  14 %, which covers title, tabs and address bar there; a different resolution may need
+  a different strip.
+- **One timezone, one user.** `day` strings assume a single local timezone.
+
+---
+
+## 18. Extension points
+
+Where to make the common kinds of change, so the next person does not read 3,500 lines
+to find the seam.
+
+| Want | Touch |
+|---|---|
+| another kind of planner block | `slots.state` values + the painter's colour switch in `Ribbon::paintEvent` + the CLI's `slot state` choices |
+| a new panel control | the control row in `MainWindow`'s constructor, `cueStyle()` for the look, and measure the minimum width afterwards |
+| another CLI verb in the panel | add a socket command next to the existing `cmd.startsWith(...)` chain, then a `--flag` that sends it |
+| a new indexer subcommand | `bin/daylapse-index` argparse tree; test it against a copy of the DB before pointing the panel at it |
+| a new column in the frames list | `framesList_` population in `refreshFrames()` and the corresponding field in `daylapse-index meta --json` |
+| different ribbon geometry | the `k*` constants at the top of the `Ribbon` class; `kRibbonH` is derived |
+| a different zoom ladder | `zoomBy()`'s `steps[]` |
+
+---
+
+## 19. Glossary
+
+- **frame** — one JPEG screenshot, `YYYYMMDD-HHMMSS.jpg`, inside a day directory.
+- **day** — a local calendar date, `YYYY-MM-DD`, as a string everywhere.
+- **slot / planner entry / block** — a planned or annotated range of time in the
+  planner lane, stored in the `slots` table.
+- **ribbon** — the two-lane horizontal strip at the bottom: capture lane above, planner
+  lane below.
+- **capture lane** — the read-only 14 px lane showing when frames exist (blue) and when
+  capture was paused (amber).
+- **fit** — the ribbon's zoom where a whole day spans the viewport
+  (`viewportWidth / 24` px per hour).
+- **session (search)** — consecutive matching frames grouped by a 300-second silence or
+  a change of site/application.
+- **collage** — a PNG of nine distinctive frames from one day, with captions.
+- **OCR** — optical character recognition, here `tesseract` over the top strip of a
+  frame.
+- **FTS** — SQLite full-text search (`fts5` virtual tables).
+- **IPC** — inter-process communication over the panel's Unix socket.
+- **SIGSTOP / SIGCONT** — the signals that pause and resume the capture process.
