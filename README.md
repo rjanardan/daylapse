@@ -108,6 +108,8 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse todos [--all]` | open tasks |
 | `daylapse export [YYYY-MM-DD]` | write the day's markdown log |
 | `daylapse collage [YYYY-MM-DD]` | nine distinctive frames of the day in one labelled image |
+| `daylapse slot add "09:00-10:00 text"` | a planner entry for a block of time |
+| `daylapse slot ls [--day D]`, `done N`, `undone N`, `rm N`, `edit N "10:00-11:00 text"` | the planner from a shell |
 | `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
@@ -169,6 +171,36 @@ daylapse export 2026-12-11        # → ~/.local/share/daylapse/notes/2026-12-11
 The export is the bridge to a real journal: frontmatter, the day note, the tasks as markdown checkboxes, each annotated frame with its time and an embed, and a one-line summary of what was captured. Nothing leaves the machine, and the SQLite file is the index, not the archive — the markdown is what you keep.
 
 Tasks are strings, deduplicated by text. Deleting the `- [ ]` line from a note does not delete the task; close it with `todo done` instead. Notes match search too, so a phrase you wrote is findable even when no screen ever showed it.
+
+## The planner ribbon
+
+The bottom strip carries two lanes on one time axis: what the screen did, and what you meant to do.
+
+```
+ day A                     day B (today)
+ ├─────────────────────────┼──────────────────────────┤
+ │ ▬▬▬▬  ▬▬▬  ▬▬▬▬▬▬▬▬▬▬▬▬  │      ▬▬▬▬▬▬  ▬▬▬     │  capture, 14 px, read only
+ ├──┬──┬──┬──┬──┬──┬──┬──┬──┼──┬──┬──┬──┬──┬──┬──┬──┤  30-minute cells
+ │  │▭ Udemy course  ▭│    │  │▭ Lunch break ▭│      │  planner, 30 px, editable
+ └──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┴──┘
+     every vertical line is 30 minutes at 60 px per hour
+```
+
+- **Scroll** with the wheel over the ribbon (one hour per notch), `Shift+wheel` for a day, or drag the scrollbar. Seven days back and seven forward are on the axis, so next week is reachable before it happens.
+- **Click an empty cell** to start an entry; **drag across cells** to cover a longer block. The field opens inside the cell you picked, showing the range as its placeholder.
+- **Enter** saves, **Esc** cancels, leaving the field saves. An entry with empty text deletes itself.
+- **Click an entry** to edit it. `Ctrl+D` marks it done, which fills the block; unfinished entries stay dashed.
+- Entries are free text with a time range, so `- 9:05 - 9:50 call with Sheeba` is stored at 09:05, not rounded to the half hour. Overlaps are allowed and nothing complains, which matters when a meeting and a task genuinely run parallel.
+
+Planner entries live in `slots` in the same SQLite file, are indexed for search, and are written into the day export in Day Planner form:
+
+```
+daylapse slot add "09:00-10:00 Udemy course"
+daylapse slot add "13:00-14:00 Lunch break" --day 2026-12-12
+daylapse slot ls --day 2026-12-11
+daylapse slot done 4
+daylapse export 2026-12-11      # contains "- 09:00 - 10:00 Udemy course"
+```
 
 ## The day collage
 
@@ -243,10 +275,12 @@ Measured on 1080p JPEG frames averaging 225 KB.
 │                       │ Note for this frame      - [ ] text becomes a task       │
 │                       │ [ what happened here…                                 ]  │
 ├───────────────────────┴──────────────────────────────────────────────────────────┤
-│ Today — 2026-12-11, first frame 00:31                                            │
-│ ▣ captured  ▣ paused  ▣ idle or asleep                                           │
-│ ▁▁▁▁▂▂▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃                          │
-│ 00   02   04   06   08   10   12   14   16   18   20   22   24                   │
+│ Today — 2026-12-11, first frame 00:31            [Today] [Fit day] [−] [+]       │
+│ 2026-12-10                      2026-12-11                                       │
+│ ◀── scroll ──────────────────────────────────────────────────────────────────▶    │
+│ ▬▬▬▬▬  ▬▬▬▬▬▬▬▬▬▬  ▬▬▬▬  ▬▬▬▬▬▬▬▬▬    capture, 14 px                           │
+│ ▭ Udemy course ▭  ▭  ▭ Lunch break ▭       planner, 30-min cells                 │
+│ 00   02   04   06   08   10   12   14   16   18   20   22                        │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -258,7 +292,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; double-click opens the file.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and title. Double-click opens the full image.
 - **Note editor** — under the preview. Writes to the selected frame; with no frame selected it edits the day note. Saving is automatic — after a 0.7 s pause, on leaving the box, on close and on quit — with the status line confirming `note autosaved HH:MM:SS`. `Ctrl+S` still works as an immediate flush for anyone in the habit, and `- [ ]` lines become tasks.
-- **Timeline** — the whole day from midnight to midnight, with the first capture marked in the title. Blue bars are stretches where frames were captured, empty space is time the laptop was idle, asleep or off, and an amber strip underneath marks a deliberate pause. Click anywhere on it to jump to the nearest frame.
+- **Ribbon** — fourteen days on one axis at the bottom of the window, scrolled horizontally. The upper lane is read-only: blue where frames were captured, amber where capture was paused, empty where the laptop was idle or asleep. The lower lane is the planner, divided into 30-minute cells. Click the capture lane to jump the frame list to that minute; click an empty cell to type an entry; click an entry to edit it. `Fit day` squeezes a whole day into the width, `Ctrl+wheel` zooms, `Shift+wheel` jumps a day.
 - **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Open frames folder, Tasks, Show window and Quit. Closing the window leaves it running in the tray.
 
 The panel writes pause and resume stamps to `~/.local/share/daylapse/events.log`, which is where the amber pause strips come from. A pause issued with `systemctl` from a shell leaves no stamp and shows up as an ordinary gap.
@@ -271,6 +305,8 @@ daylapse-gui --search "platform engineering"   # open the panel with a query
 daylapse-gui --search ""                       # drop the filter, back to today
 daylapse-gui --tasks                           # open the task list
 daylapse-gui --note "text for the current frame"  # drop a note in, autosaves
+daylapse-gui --slot "13:00-14:00 write the recap"  # open the planner editor on today
+daylapse-gui --zoom=fit|60                        # whole day, or 60 px per hour
 daylapse-gui --hidden                          # start minimised to the tray
 ```
 

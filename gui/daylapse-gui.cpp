@@ -17,6 +17,8 @@
 #include <QDateTime>
 #include <QRegularExpression>
 #include <QLocalServer>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QLocalSocket>
 #include <QThread>
 #include <QImage>
@@ -369,160 +371,408 @@ private:
 
 // ---------------------------------------------------------------- timeline ---
 
-class DayTimeline : public QWidget
+struct SlotItem {
+    int id = -1;
+    qint64 start = 0;
+    qint64 end = 0;          // exclusive
+    QString text;
+    bool done = false;
+};
+
+struct RibbonDay {
+    QString day;                                   // yyyy-MM-dd
+    qint64 start = 0;                              // local midnight, epoch seconds
+    QVector<qint64> stamps;                        // frame epochs
+    QVector<QPair<qint64, qint64>> paused;         // merged pause spans
+    QVector<SlotItem> plans;                       // planner entries, sorted by start
+};
+
+constexpr int kCapH = 14;      // capture ribbon
+constexpr int kPlanH = 30;     // planner ribbon, 30-minute cells
+constexpr int kRulerH = 16;
+constexpr int kGap = 4;
+constexpr int kPadTop = 4;
+constexpr int kRibbonH = kPadTop + kCapH + kGap + kPlanH + kGap + kRulerH + 4;
+constexpr int kSlotSecs = 1800;
+
+// The day labels above a scrolling canvas cannot scroll with it or they leave the
+// screen, so they are painted by this thin widget, offset by the scroll position.
+class DayStripHeader : public QWidget
 {
 public:
-    explicit DayTimeline(QWidget *parent = nullptr) : QWidget(parent)
+    explicit DayStripHeader(QWidget *parent = nullptr) : QWidget(parent)
     {
-        setMinimumHeight(108);
+        setFixedHeight(20);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        setCursor(Qt::PointingHandCursor);
-        setToolTip("Click anywhere to jump to the nearest frame");
     }
 
-    std::function<void(qint64)> onSeek;
-
-    void setData(const QVector<qint64> &stamps,
-                 const QVector<QPair<qint64, qint64>> &paused,
-                 qint64 dayStart, qint64 dayEnd)
+    void setData(const QVector<RibbonDay> &days, int pxPerHour, const QString &today)
     {
-        stamps_ = stamps;
-        paused_ = paused;
-        dayStart_ = dayStart;
-        dayEnd_ = dayEnd;
+        days_ = days;
+        pxh_ = qMax(8, pxPerHour);
+        today_ = today;
         update();
     }
 
-    void setSelected(qint64 t) { selected_ = t; update(); }
+    void setOffset(int px)
+    {
+        if (px == offset_)
+            return;
+        offset_ = px;
+        update();
+    }
 
 protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-
-        const QRectF plot = QRectF(rect()).adjusted(10, 26, -10, -20);
         const QColor text = palette().color(QPalette::WindowText);
+        const qint64 dayW = 24LL * pxh_;
+        for (int i = 0; i < days_.size(); ++i) {
+            const qint64 x = i * dayW - offset_;
+            if (x > width() || x + dayW < 0)
+                continue;
+            // Pin the label to the left edge while its day is on screen: the label
+            // sits at the day's start, which is usually scrolled off to the left.
+            const qint64 labelX = qMax<qint64>(x, 0) + 6;
+            const qint64 avail = qMin<qint64>(x + dayW, width()) - labelX - 6;
+            if (avail < 24)
+                continue;
+            const QString name = days_[i].day;
+            QFont f = font();
+            f.setBold(name == today_);
+            p.setFont(f);
+            p.setPen(name == today_ ? text : QColor(text.red(), text.green(), text.blue(), 150));
+            p.drawText(QRectF(labelX, 0, avail, height()),
+                       Qt::AlignVCenter | Qt::AlignLeft, name);
+            if (x >= 0) {
+                p.setPen(QPen(QColor(text.red(), text.green(), text.blue(), 40), 1));
+                p.drawLine(QPointF(x, 4), QPointF(x, height() - 4));
+            }
+        }
+    }
+
+private:
+    QVector<RibbonDay> days_;
+    int pxh_ = 60;
+    int offset_ = 0;
+    QString today_;
+};
+
+// One canvas, two lanes, many days: the read-only capture ribbon on top and the
+// editable planner ribbon under it, sharing a single time axis so a plan and the
+// screen it produced always line up.
+class Ribbon : public QWidget
+{
+public:
+    explicit Ribbon(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setMouseTracking(true);
+        setFixedHeight(kRibbonH);
+        setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        setCursor(Qt::PointingHandCursor);
+    }
+
+    std::function<void(qint64)> onSeek;                              // capture lane, ruler
+    std::function<void(const QString &, qint64, qint64)> onSlotClick; // day, start, end
+    std::function<void(int)> onSlotOpen;                             // planner block id
+    std::function<void(int)> onScrollBy;                             // pixels
+    std::function<void(int)> onZoom;                                 // +1 / -1
+
+    int pxPerHour() const { return pxh_; }
+    int planTop() const { return kPadTop + kCapH + kGap; }
+    int xForEpoch(qint64 t) const { return xFor(t); }
+    qint64 snapAt(int x) const { return snapped(x); }
+
+    void setData(const QVector<RibbonDay> &days, int pxPerHour)
+    {
+        days_ = days;
+        pxh_ = qMax(8, pxPerHour);
+        setFixedWidth(int(days_.size() * 24LL * pxh_));
+        update();
+    }
+
+    void setSelected(qint64 t)
+    {
+        selected_ = t;
+        update();
+    }
+
+    qint64 epochAt(int x) const
+    {
+        if (days_.isEmpty())
+            return 0;
+        const qint64 dayW = 24LL * pxh_;
+        return days_.first().start + qint64(x) * 3600 / pxh_;
+    }
+
+    int xFor(qint64 t) const
+    {
+        if (days_.isEmpty())
+            return 0;
+        return int((t - days_.first().start) * pxh_ / 3600);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *ev) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing);
+        const QColor text = palette().color(QPalette::WindowText);
+        const QColor base = palette().color(QPalette::Base);
         const QColor accent(64, 132, 214);
-        const QColor idle = QColor(text.red(), text.green(), text.blue(), 70);
         const QColor amber(246, 172, 40);
+        const QColor green(88, 140, 104);
+        const qint64 dayW = 24LL * pxh_;
+        const int capY = kPadTop;
+        const int planY = kPadTop + kCapH + kGap;
+        const int rulerY = planY + kPlanH + kGap;
 
-        p.setPen(QPen(idle, 1));
-        p.setBrush(QColor(palette().color(QPalette::Base)));
-        p.drawRoundedRect(plot, 4, 4);
-
-        if (stamps_.isEmpty() || dayEnd_ <= dayStart_) {
-            p.setPen(palette().color(QPalette::Mid));
-            p.drawText(rect(), Qt::AlignCenter, "no frames yet today");
-            return;
-        }
-
-        const qint64 span = dayEnd_ - dayStart_;
-        auto xOf = [&](qint64 t) {
-            return plot.left() + plot.width() * double(t - dayStart_) / double(span);
-        };
-
-        // hour grid, labelled every two hours
         QFont small = font();
-        small.setPointSizeF(qMax(7.0, font().pointSizeF() - 1.5));
-        p.setFont(small);
-        for (qint64 t = dayStart_; t <= dayEnd_; t += 3600) {
-            const double x = xOf(t);
-            p.setPen(QPen(idle, 1));
-            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
-            // hour index from the day start, so the right edge reads 24 rather
-            // than wrapping to 00 at midnight
-            const int hourOfDay = int((t - dayStart_) / 3600);
-            if (hourOfDay % 2 == 0) {
-                p.setPen(text);
-                p.drawText(QRectF(x - 18, plot.bottom() + 2, 36, 14),
-                           Qt::AlignCenter, QString::number(hourOfDay).rightJustified(2, '0'));
-            }
-        }
+        small.setPointSizeF(qMax(6.5, font().pointSizeF() * 0.78));
+        QFont tiny = font();
+        tiny.setPointSizeF(qMax(6.0, font().pointSizeF() * 0.7));
 
-        // working spans: consecutive frames not further apart than twice the
-        // typical spacing belong to the same stretch of activity
-        qint64 typical = 60;
-        if (stamps_.size() > 2) {
-            QVector<qint64> gaps;
-            for (int i = 1; i < stamps_.size(); ++i)
-                gaps.append(stamps_.at(i) - stamps_.at(i - 1));
-            std::sort(gaps.begin(), gaps.end());
-            typical = gaps.at(gaps.size() / 2);
-        }
-        const qint64 joinGap = qMax<qint64>(90, typical * 2);
-        const double barTop = plot.top() + 8;
-        const double barH = plot.height() * 0.55;
+        for (int i = 0; i < days_.size(); ++i) {
+            const RibbonDay &d = days_.at(i);
+            const qint64 x0 = i * dayW - ev->rect().x();   // relative to the paint origin
+            const qint64 dx = i * dayW;
+            if (dx > ev->rect().right() || dx + dayW < ev->rect().left())
+                continue;
+            Q_UNUSED(x0);
 
-        p.setPen(Qt::NoPen);
-        p.setBrush(accent);
-        qint64 spanStart = stamps_.first();
-        for (int i = 1; i < stamps_.size(); ++i) {
-            if (stamps_.at(i) - stamps_.at(i - 1) > joinGap) {
-                const double x0 = xOf(spanStart);
-                const double x1 = xOf(stamps_.at(i - 1));
-                p.drawRoundedRect(QRectF(x0, barTop, qMax(2.0, x1 - x0), barH), 2, 2);
-                spanStart = stamps_.at(i);
-            }
-        }
-        {
-            const double x0 = xOf(spanStart);
-            const double x1 = xOf(stamps_.last());
-            p.drawRoundedRect(QRectF(x0, barTop, qMax(2.0, x1 - x0), barH), 2, 2);
-        }
-
-        // paused stretches, drawn as a strip along the bottom of the plot
-        p.setBrush(amber);
-        for (const auto &span : paused_) {
-            const double x0 = xOf(span.first);
-            const double x1 = xOf(span.second);
-            p.drawRoundedRect(QRectF(x0, plot.bottom() - 9, qMax(2.0, x1 - x0), 7), 2, 2);
-        }
-
-        // selected frame
-        if (selected_ >= dayStart_ && selected_ <= dayEnd_) {
-            const double x = xOf(selected_);
-            p.setPen(QPen(QColor(232, 17, 35), 1.5));
-            p.drawLine(QPointF(x, plot.top()), QPointF(x, plot.bottom()));
-        }
-
-        // legend
-        const QFontMetrics fm(small);
-        int lx = 10;
-        auto legend = [&](const QColor &c, const QString &label, const QString &shape) {
+            // lanes
             p.setPen(Qt::NoPen);
-            p.setBrush(c);
-            p.drawRoundedRect(QRectF(lx, 8, 10, 10), 2, 2);
-            lx += 14;
-            p.setPen(text);
-            p.drawText(QRectF(lx, 5, fm.horizontalAdvance(label) + 6, 14),
-                       Qt::AlignVCenter | Qt::AlignLeft, label);
-            lx += fm.horizontalAdvance(label) + 16;
-            Q_UNUSED(shape);
-        };
-        legend(accent, "captured", {});
-        legend(amber, "paused", {});
-        legend(idle, "idle or asleep", {});
+            p.setBrush(base);
+            p.drawRect(QRectF(dx, capY, dayW, kCapH));
+            p.drawRect(QRectF(dx, planY, dayW, kPlanH));
+
+            // capture: merge frames into runs so a busy hour reads as one band
+            p.setBrush(accent);
+            qint64 runStart = -1, runEnd = -1;
+            auto flush = [&]() {
+                if (runStart >= 0) {
+                    const qint64 a = dx + (runStart - d.start) * pxh_ / 3600;
+                    const qint64 b = dx + (runEnd - d.start) * pxh_ / 3600;
+                    p.drawRect(QRectF(a, capY, qMax<qint64>(2, b - a), kCapH));
+                }
+                runStart = runEnd = -1;
+            };
+            for (qint64 t : d.stamps) {
+                if (runStart < 0) { runStart = t; runEnd = t + 60; }
+                else if (t - runEnd <= 120) { runEnd = t + 60; }
+                else { flush(); runStart = t; runEnd = t + 60; }
+            }
+            flush();
+
+            // pauses sit on top of the capture lane
+            p.setBrush(amber);
+            for (const auto &pr : d.paused) {
+                const qint64 a = dx + (pr.first - d.start) * pxh_ / 3600;
+                const qint64 b = dx + (pr.second - d.start) * pxh_ / 3600;
+                p.drawRect(QRectF(a, capY, qMax<qint64>(2, b - a), kCapH));
+            }
+
+            // planner grid: a faint line every 30 minutes, a stronger one hourly
+            const qint64 cell = dayW / 48;
+            const QColor faint(text.red(), text.green(), text.blue(), 22);
+            const QColor strong(text.red(), text.green(), text.blue(), 46);
+            for (int s = 0; s <= 48; ++s) {
+                p.setPen(QPen(s % 2 ? faint : strong, 1));
+                const qint64 gx = dx + s * cell;
+                p.drawLine(QPointF(gx, planY), QPointF(gx, planY + kPlanH));
+            }
+            p.setPen(QPen(strong, 1));
+            p.drawLine(QPointF(dx, planY + kPlanH), QPointF(dx + dayW, planY + kPlanH));
+
+            // planner blocks
+            p.setFont(small);
+            for (const SlotItem &s : d.plans) {
+                const qint64 a = dx + (s.start - d.start) * pxh_ / 3600;
+                const qint64 b = dx + (s.end - d.start) * pxh_ / 3600;
+                const QRectF box(a + 1, planY + 2, qMax<qint64>(4, b - a - 2), kPlanH - 4);
+                if (s.done) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(green);
+                } else {
+                    p.setPen(QPen(green, 1, Qt::DashLine));
+                    p.setBrush(QColor(green.red(), green.green(), green.blue(), 40));
+                }
+                p.drawRoundedRect(box, 3, 3);
+                p.setPen(s.done ? QColor(Qt::white) : green);
+                const QString label = QFontMetrics(small).elidedText(
+                    s.text, Qt::ElideRight, int(box.width()) - 8);
+                p.drawText(box.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, label);
+            }
+
+            // hour ruler: every two hours at a normal zoom, every hour when zoomed in
+            p.setFont(tiny);
+            p.setPen(QColor(text.red(), text.green(), text.blue(), 170));
+            const int stepH = pxh_ >= 100 ? 2 : 4;
+            for (int h = 0; h < 24; h += stepH) {
+                const qint64 hx = dx + qint64(h) * pxh_;
+                p.drawLine(QPointF(hx, rulerY), QPointF(hx, rulerY + 4));
+                p.drawText(QRectF(hx + 2, rulerY + 3, qint64(pxh_) * stepH - 4, 12),
+                           Qt::AlignLeft | Qt::AlignVCenter,
+                           QString("%1").arg(h, 2, 10, QChar('0')));
+            }
+
+            // day edge
+            p.setPen(QPen(QColor(text.red(), text.green(), text.blue(), 70), 1));
+            p.drawLine(QPointF(dx + dayW - 1, capY), QPointF(dx + dayW - 1, rulerY + 12));
+        }
+
+        // now marker and selection
+        const qint64 now = QDateTime::currentSecsSinceEpoch();
+        if (!days_.isEmpty() && now >= days_.first().start
+            && now < days_.last().start + 86400) {
+            const int nx = xFor(now);
+            p.setPen(QPen(amber, 1));
+            p.drawLine(nx, kPadTop, nx, rulerY + 10);
+        }
+        if (selected_) {
+            const int sx = xFor(selected_);
+            p.setPen(QPen(palette().color(QPalette::Highlight), 2));
+            p.drawLine(sx, kPadTop, sx, rulerY + 10);
+        }
+
+        // drag: the range being drawn out
+        if (dragging_) {
+            const qint64 a = qMin(dragA_, dragB_);
+            const qint64 b = qMax(dragA_, dragB_);
+            const int ax = xFor(a);
+            p.setPen(QPen(accent, 1, Qt::DashLine));
+            p.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 50));
+            p.drawRect(QRectF(ax, planY, qMax(4, xFor(b) - ax), kPlanH));
+        }
+
+        // hover: outline the cell under the pointer so the target is obvious
+        if (hoverX_ >= 0 && !dragging_) {
+            const qint64 snap = snapped(hoverX_);
+            const int hx = xFor(snap);
+            const int hw = qMax(4, pxh_ * kSlotSecs / 3600);
+            p.setPen(QPen(accent, 1, Qt::DotLine));
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(QRectF(hx, planY, hw, kPlanH));
+        }
     }
 
     void mousePressEvent(QMouseEvent *e) override
     {
-        if (!onSeek || stamps_.isEmpty())
+        if (e->button() != Qt::LeftButton)
             return;
-        const QRectF plot = QRectF(rect()).adjusted(10, 26, -10, -20);
-        if (!plot.contains(e->position()))
+        const int y = int(e->position().y());
+        const int planY = kPadTop + kCapH + kGap;
+        const qint64 dayIdx = e->position().x() / qMax<qint64>(1, 24LL * pxh_);
+        const QString day = (dayIdx >= 0 && dayIdx < days_.size()) ? days_.at(dayIdx).day : QString();
+
+        if (y >= planY && y < planY + kPlanH) {
+            if (const SlotItem *hit = slotAt(int(e->position().x()))) {
+                if (onSlotOpen)
+                    onSlotOpen(hit->id);
+                return;
+            }
+            // Press and drag across cells: one entry for the whole stretch.
+            dragDay_ = day;
+            dragA_ = dragB_ = snapped(int(e->position().x()));
+            dragging_ = true;
+            pressX_ = int(e->position().x());
             return;
-        const double frac = (e->position().x() - plot.left()) / qMax(1.0, plot.width());
-        const qint64 t = dayStart_ + qint64(frac * double(dayEnd_ - dayStart_));
-        onSeek(t);
+        }
+        if (onSeek)
+            onSeek(epochAt(int(e->position().x())));
+    }
+
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (!dragging_ || e->button() != Qt::LeftButton)
+            return;
+        dragging_ = false;
+        const qint64 a = qMin(dragA_, dragB_);
+        const qint64 b = qMax(dragA_, dragB_);
+        if (!dragDay_.isEmpty() && onSlotClick)
+            onSlotClick(dragDay_, a, b);
+        dragDay_.clear();
+        update();
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        const int x = int(e->position().x());
+        if (dragging_) {
+            const qint64 cell = snapped(x);
+            const qint64 b = cell + (cell < dragA_ ? 0 : kSlotSecs);
+            dragB_ = qMax(dragA_, b);
+            update();
+            return;
+        }
+        if (x == hoverX_)
+            return;
+        hoverX_ = x;
+        const SlotItem *hit = slotAt(x);
+        setCursor(hit ? Qt::WhatsThisCursor : Qt::PointingHandCursor);
+        setToolTip(hit ? QString("%1–%2  %3%4")
+                             .arg(QDateTime::fromSecsSinceEpoch(hit->start).toString("HH:mm"),
+                                  QDateTime::fromSecsSinceEpoch(hit->end).toString("HH:mm"),
+                                  hit->text, hit->done ? "  ✓" : "")
+                       : QString());
+        update();
+    }
+
+    void leaveEvent(QEvent *) override
+    {
+        hoverX_ = -1;
+        update();
+    }
+
+    void wheelEvent(QWheelEvent *e) override
+    {
+        const int dir = e->angleDelta().y() > 0 || e->angleDelta().x() > 0 ? 1 : -1;
+        if (e->modifiers() & Qt::ControlModifier) {
+            if (onZoom) onZoom(dir);
+            return;
+        }
+        const int px = (e->modifiers() & Qt::ShiftModifier) ? int(24LL * pxh_)
+                                                           : qMax(30, pxh_);
+        if (onScrollBy) onScrollBy(-dir * px);
+        e->accept();
     }
 
 private:
-    QVector<qint64> stamps_;
-    QVector<QPair<qint64, qint64>> paused_;
-    qint64 dayStart_ = 0;
-    qint64 dayEnd_ = 0;
+    qint64 snapped(int x) const
+    {
+        const qint64 t = epochAt(x);
+        if (days_.isEmpty())
+            return t;
+        const qint64 dayIdx = qBound<qint64>(0, t / 86400 - days_.first().start / 86400,
+                                             days_.size() - 1);
+        const qint64 base = days_.at(int(dayIdx)).start;
+        return base + ((t - base) / kSlotSecs) * kSlotSecs;
+    }
+
+    const SlotItem *slotAt(int x) const
+    {
+        if (days_.isEmpty())
+            return nullptr;
+        const qint64 dayIdx = x / qMax<qint64>(1, 24LL * pxh_);
+        if (dayIdx < 0 || dayIdx >= days_.size())
+            return nullptr;
+        const qint64 t = epochAt(x);
+        for (const SlotItem &s : days_.at(int(dayIdx)).plans)
+            if (t >= s.start && t < s.end)
+                return &s;
+        return nullptr;
+    }
+
+    QVector<RibbonDay> days_;
+    int pxh_ = 60;
     qint64 selected_ = 0;
+    int hoverX_ = -1;
+    bool dragging_ = false;
+    int pressX_ = -1;
+    QString dragDay_;
+    qint64 dragA_ = 0;
+    qint64 dragB_ = 0;
 };
 
 } // namespace
@@ -722,12 +972,57 @@ public:
         split->setSizes({360, 740});
         outer->addWidget(split, 1);
 
-        // ---- timeline ----------------------------------------------------------
+        // ---- ribbon -------------------------------------------------------------
+        // Two lanes on one time axis: what was captured above, what was planned
+        // or remembered below. Both scroll together across a fortnight of days.
+        auto *ribbonBar = new QHBoxLayout;
         timelineTitle_ = new QLabel("Today", this);
         timelineTitle_->setStyleSheet("font-weight: 600;");
-        timeline_ = new DayTimeline(this);
-        outer->addWidget(timelineTitle_);
-        outer->addWidget(timeline_);
+        ribbonBar->addWidget(timelineTitle_, 1);
+        auto *todayBtn = new QPushButton("Today", this);
+        auto *fitBtn = new QPushButton("Fit day", this);
+        auto *outBtn = new QPushButton("−", this);
+        auto *inBtn = new QPushButton("+", this);
+        for (QPushButton *b : {todayBtn, fitBtn, outBtn, inBtn}) {
+            b->setFlat(true);
+            b->setFixedHeight(22);
+            ribbonBar->addWidget(b, 0);
+        }
+        todayBtn->setToolTip("Centre today");
+        fitBtn->setToolTip("Fit one day into the width, or go back to 60 px per hour");
+        outBtn->setToolTip("Zoom out (Ctrl+wheel over the ribbon)");
+        inBtn->setToolTip("Zoom in");
+        outer->addLayout(ribbonBar);
+
+        dayHeader_ = new DayStripHeader(this);
+        outer->addWidget(dayHeader_);
+
+        ribbonScroll_ = new QScrollArea(this);
+        ribbonScroll_->setWidgetResizable(false);
+        ribbonScroll_->setFrameShape(QFrame::NoFrame);
+        ribbonScroll_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+        ribbonScroll_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        ribbonScroll_->setFixedHeight(kRibbonH + 16);
+        ribbon_ = new Ribbon(ribbonScroll_);
+        ribbonScroll_->setWidget(ribbon_);
+        outer->addWidget(ribbonScroll_);
+
+        connect(todayBtn, &QPushButton::clicked, this, [this] { centreOn(QDateTime::currentSecsSinceEpoch()); });
+        connect(fitBtn, &QPushButton::clicked, this, [this] { toggleFitDay(); });
+        connect(outBtn, &QPushButton::clicked, this, [this] { zoomBy(-1); });
+        connect(inBtn, &QPushButton::clicked, this, [this] { zoomBy(+1); });
+        connect(ribbonScroll_->horizontalScrollBar(), &QScrollBar::valueChanged, this,
+                [this](int v) { dayHeader_->setOffset(v); });
+        ribbon_->onSeek = [this](qint64 t) { seekTo(t); };
+        ribbon_->onSlotClick = [this](const QString &day, qint64 s, qint64 e) {
+            openSlotEditor(day, s, e, -1, QString());
+        };
+        ribbon_->onSlotOpen = [this](int id) { editSlot(id); };
+        ribbon_->onScrollBy = [this](int px) {
+            auto *bar = ribbonScroll_->horizontalScrollBar();
+            bar->setValue(bar->value() + px);
+        };
+        ribbon_->onZoom = [this](int dir) { zoomBy(dir); };
 
         setCentralWidget(central);
         statusBar()->showMessage("ready");
@@ -772,6 +1067,12 @@ public:
                         filterAll_->setChecked(filterMode_ == 0);
                         filterNotes_->setChecked(filterMode_ == 1);
                         applyFilter();
+                    }
+                    else if (cmd.startsWith("zoom\t")) {
+                        openZoom(cmd.mid(QString("zoom\t").size()).trimmed());
+                    }
+                    else if (cmd.startsWith("slot\t")) {
+                        openSlotFromSpec(cmd.mid(QString("slot\t").size()));
                     }
                     else if (cmd.startsWith("note\t")) {
                         // Text arrives from a shell or a hotkey; the editor's own
@@ -881,7 +1182,6 @@ public:
                     openPath(it->data(searchMode_ ? Qt::UserRole + 3 : Qt::UserRole).toString());
                 });
         preview_->onOpen = [this] { openPath(preview_->path()); };
-        timeline_->onSeek = [this](qint64 t) { seekTo(t); };
 
         connect(intervalSpin_, &QSpinBox::valueChanged, this, [this](int v) {
             run(QString("daylapse config set interval %1").arg(v));
@@ -925,6 +1225,16 @@ public:
         noteEdit_->setFocus();
     }
 
+    void openSlot(const QString &spec) { openSlotFromSpec(spec); }
+
+    void openZoom(const QString &which)
+    {
+        if (which == "fit" && !fit_)
+            toggleFitDay();
+        else if (which != "fit" && fit_)
+            toggleFitDay();
+    }
+
     void openFilter(const QString &which)
     {
         filterMode_ = (which == "notes") ? 1 : 0;
@@ -945,12 +1255,37 @@ public:
     }
 
 protected:
+    void showEvent(QShowEvent *e) override
+    {
+        QMainWindow::showEvent(e);
+        if (!centred_ && !ribbonDays_.isEmpty()) {
+            centreOn(QDateTime::currentSecsSinceEpoch());
+            centred_ = true;
+        }
+    }
+
     // Leaving the box is a save, and closing the window is a save: the note never
     // depends on the person remembering a keystroke.
     bool eventFilter(QObject *obj, QEvent *ev) override
     {
         if (obj == noteEdit_ && ev->type() == QEvent::FocusOut && noteDirty_)
             saveNote(false);
+        if (obj == slotEdit_) {
+            if (ev->type() == QEvent::KeyPress) {
+                auto *k = static_cast<QKeyEvent *>(ev);
+                if (k->key() == Qt::Key_Escape) {
+                    slotEdit_->hide();      // Esc keeps the entry as it was
+                    slotEdit_->clearFocus();
+                    return true;
+                }
+                if (k->key() == Qt::Key_D && (k->modifiers() & Qt::ControlModifier)) {
+                    toggleSlotDone();
+                    return true;
+                }
+            }
+            if (ev->type() == QEvent::FocusOut)
+                commitSlot();              // leaving the box saves, like the note box
+        }
         return QMainWindow::eventFilter(obj, ev);
     }
 
@@ -1188,7 +1523,7 @@ private:
                 dayCombo_->setCurrentIndex(idx);
         }
         refreshTimeline();
-        timeline_->setSelected(start);
+        ribbon_->setSelected(start);
     }
 
     void showDay(const QString &day)
@@ -1382,7 +1717,7 @@ private:
                                       .arg(idx)
                                       .arg(framesList_->count())
                                       .arg(what.isEmpty() ? QString() : "   ·   " + what));
-        timeline_->setSelected(frameEpoch(path));
+        ribbon_->setSelected(frameEpoch(path));
         loadNoteFor(path);
     }
 
@@ -1455,6 +1790,116 @@ private:
         // rebuild on every keystroke batch would steal the selection mid-sentence.
         if (!searchMode_ && !path.isEmpty() && hadNote != !text.trimmed().isEmpty())
             refreshFrames(true);
+    }
+
+    // The planner editor: one line, anchored over the block it will fill.
+    void openSlotEditor(const QString &day, qint64 start, qint64 end, int id, const QString &text)
+    {
+        if (!slotEdit_) {
+            slotEdit_ = new QLineEdit(ribbon_);
+            slotEdit_->setPlaceholderText("what happened in this block?");
+            slotEdit_->installEventFilter(this);
+            connect(slotEdit_, &QLineEdit::returnPressed, this, [this] { commitSlot(); });
+            slotEdit_->hide();
+        }
+        slotDay_ = day;
+        slotStart_ = start;
+        slotEnd_ = end;
+        slotId_ = id;
+
+        const QString range = QString("%1–%2")
+                                  .arg(QDateTime::fromSecsSinceEpoch(start).toString("HH:mm"),
+                                       QDateTime::fromSecsSinceEpoch(end).toString("HH:mm"));
+        slotEdit_->setText(text);
+        slotEdit_->setPlaceholderText(range + "   what happened?   Enter saves, Esc cancels");
+        const int x = ribbon_->xForEpoch(start);
+        const int w = qBound(220, ribbon_->xForEpoch(end) - x, 460);
+        slotEdit_->setGeometry(x + 1, ribbon_->planTop() + 1, w, kPlanH - 2);
+        slotEdit_->show();
+        slotEdit_->raise();
+        slotEdit_->setFocus();
+        slotEdit_->selectAll();
+        statusBar()->showMessage(id < 0 ? QString("new planner entry %1").arg(range)
+                                        : QString("editing #%1  %2").arg(id).arg(range), 5000);
+    }
+
+    void editSlot(int id)
+    {
+        for (const RibbonDay &d : ribbonDays_) {
+            for (const SlotItem &s : d.plans) {
+                if (s.id == id) {
+                    openSlotEditor(d.day, s.start, s.end, s.id, s.text);
+                    return;
+                }
+            }
+        }
+    }
+
+    // Ctrl+D while editing: the plan either happened or it did not.
+    void toggleSlotDone()
+    {
+        if (slotId_ < 0)
+            return;
+        bool done = false;
+        for (const RibbonDay &d : ribbonDays_)
+            for (const SlotItem &s : d.plans)
+                if (s.id == slotId_)
+                    done = s.done;
+        const QString out = run(QString("daylapse slot %1 %2")
+                                    .arg(done ? "undone" : "done").arg(slotId_), 5000);
+        statusBar()->showMessage(out.section('\n', 0, 0), 3000);
+        slotEdit_->hide();
+        slotId_ = -1;
+        timelineSig_.clear();
+        refreshTimeline();
+    }
+
+    void commitSlot()
+    {
+        if (!slotEdit_ || !slotEdit_->isVisible())
+            return;
+        const QString text = slotEdit_->text().trimmed();
+        const QString hm1 = QDateTime::fromSecsSinceEpoch(slotStart_).toString("HH:mm");
+        const QString hm2 = QDateTime::fromSecsSinceEpoch(slotEnd_).toString("HH:mm");
+        QString cmd;
+        if (slotId_ >= 0 && text.isEmpty()) {
+            cmd = QString("daylapse slot rm %1").arg(slotId_);
+        } else if (slotId_ >= 0) {
+            cmd = QString("daylapse slot edit %1 \"%2-%3 %4\"")
+                      .arg(slotId_).arg(hm1, hm2, text);
+        } else if (!text.isEmpty()) {
+            cmd = QString("daylapse slot add \"%1-%2 %3\" --day %4")
+                      .arg(hm1, hm2, text, slotDay_);
+        }
+        slotEdit_->hide();
+        slotId_ = -1;
+        if (!cmd.isEmpty()) {
+            const QString out = run(cmd, 6000);
+            statusBar()->showMessage(out.isEmpty() ? "planner entry not saved"
+                                                   : out.section('\n', 0, 0), 5000);
+        }
+        timelineSig_.clear();        // force the ribbon to reload its slots
+        refreshTimeline();
+    }
+
+    // `--slot "13:00-14:00 text"`: the editor is what a person uses, and this is
+    // what a script or a hotkey uses to reach the same place.
+    void openSlotFromSpec(const QString &spec)
+    {
+        static const QRegularExpression re(
+            R"(^\s*(\d{1,2}):?(\d{2})?\s*(?:-|–|to)\s*(\d{1,2}):?(\d{2})?\s*(.*)$)");
+        const auto m = re.match(spec);
+        if (!m.hasMatch()) {
+            statusBar()->showMessage("expected: 13:00-14:00 what happened", 6000);
+            return;
+        }
+        const int s1 = m.captured(1).toInt() * 60 + m.captured(2).toInt();
+        const int s2 = m.captured(3).toInt() * 60 + m.captured(4).toInt();
+        const qint64 midnight = viewMidnight();
+        showWindow();
+        openSlotEditor(viewDay_.isEmpty() ? todayString() : viewDay_,
+                       midnight + s1 * 60, midnight + qMax(s2, s1 + 30) * 60, -1,
+                       m.captured(5).trimmed());
     }
 
     void showCollage()
@@ -1538,19 +1983,55 @@ private:
         const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
         const QDate date = QDate::fromString(day, "yyyy-MM-dd");
         const DayData d = loadDay(framesDir() + "/" + day);
-        const qint64 dayStart = QDateTime(date.isValid() ? date : QDate::currentDate(),
-                                          QTime(0, 0)).toSecsSinceEpoch();
-        const qint64 dayEnd = dayStart + 86400;
 
-        // signature: frame count, newest stamp, pause count
-        const QString sig = QString("%1:%2:%3:%4")
+        // The ribbon covers a fortnight, so a plan written last week and one for
+        // next week sit on the same axis: seven days back, seven forward.
+        const QDate centre = date.isValid() ? date : QDate::currentDate();
+        const QDate firstDay = centre.addDays(-7);
+        QVector<RibbonDay> days;
+        QString slotsSig;
+        QJsonArray slotRows;
+        {
+            const QString json = run(
+                QString("daylapse-index slot ls --json --since %1").arg(firstDay.toString("yyyy-MM-dd")),
+                6000);
+            slotRows = QJsonDocument::fromJson(json.toUtf8()).array();
+            for (const QJsonValue &v : slotRows)
+                slotsSig += QString::number(v.toObject().value("id").toInt()) + ','
+                            + v.toObject().value("text").toString() + ';';
+        }
+        for (int i = 0; i < 15; ++i) {
+            const QDate dd = firstDay.addDays(i);
+            RibbonDay rd;
+            rd.day = dd.toString("yyyy-MM-dd");
+            rd.start = QDateTime(dd, QTime(0, 0)).toSecsSinceEpoch();
+            const DayData dayData = (rd.day == d.day) ? d : loadDay(framesDir() + "/" + rd.day);
+            rd.stamps = dayData.stamps;
+            rd.paused = dayData.paused;
+            for (const QJsonValue &v : slotRows) {
+                const QJsonObject o = v.toObject();
+                if (o.value("day").toString() != rd.day)
+                    continue;
+                SlotItem s;
+                s.id = o.value("id").toInt();
+                s.start = static_cast<qint64>(o.value("start").toDouble());
+                s.end = static_cast<qint64>(o.value("end").toDouble());
+                s.text = o.value("text").toString();
+                s.done = o.value("done").toInt() != 0;
+                rd.plans.append(s);
+            }
+            days.append(rd);
+        }
+
+        const QString sig = QString("%1:%2:%3:%4:%5")
                                 .arg(d.stamps.size())
                                 .arg(d.stamps.isEmpty() ? 0 : d.stamps.last())
                                 .arg(d.paused.size())
-                                .arg(day);
+                                .arg(day, slotsSig);
         if (sig != timelineSig_) {
             timelineSig_ = sig;
-            timeline_->setData(d.stamps, d.paused, dayStart, dayEnd);
+            ribbonDays_ = days;
+            applyRibbonZoom();
             const QString label = day == todayString() ? QString("Today — %1").arg(day)
                                                        : QString("%1").arg(day);
             timelineTitle_->setText(
@@ -1562,8 +2043,51 @@ private:
         }
         if (!searchMode_) {
             if (auto *it = framesList_->currentItem())
-                timeline_->setSelected(frameEpoch(it->data(Qt::UserRole).toString()));
+                ribbon_->setSelected(frameEpoch(it->data(Qt::UserRole).toString()));
         }
+    }
+
+    // pxPerHour 60 shows a day in about 1.4 screens; Fit squeezes a whole day into
+    // the visible width, which is the week-at-a-glance mode.
+    void applyRibbonZoom()
+    {
+        ribbon_->setData(ribbonDays_, pxPerHour_);
+        dayHeader_->setData(ribbonDays_, pxPerHour_, todayString());
+        dayHeader_->setOffset(ribbonScroll_->horizontalScrollBar()->value());
+    }
+
+    void zoomBy(int dir)
+    {
+        static const int steps[] = {24, 40, 60, 90, 120, 180};
+        int idx = 2;
+        for (int i = 0; i < 6; ++i)
+            if (steps[i] == pxPerHour_)
+                idx = i;
+        idx = qBound(0, idx + dir, 5);
+        pxPerHour_ = steps[idx];
+        fit_ = false;
+        applyRibbonZoom();
+        statusBar()->showMessage(QString("%1 px per hour").arg(pxPerHour_), 2000);
+    }
+
+    void toggleFitDay()
+    {
+        fit_ = !fit_;
+        pxPerHour_ = fit_ ? qMax(8, int(ribbonScroll_->viewport()->width() / 24)) : 60;
+        applyRibbonZoom();
+        centreOn(viewDay_.isEmpty() ? QDateTime::currentSecsSinceEpoch() : viewMidnight());
+    }
+
+    qint64 viewMidnight() const
+    {
+        const QDate d = QDate::fromString(viewDay_.isEmpty() ? todayString() : viewDay_, "yyyy-MM-dd");
+        return QDateTime(d.isValid() ? d : QDate::currentDate(), QTime(0, 0)).toSecsSinceEpoch();
+    }
+
+    void centreOn(qint64 t)
+    {
+        const int target = ribbon_->xFor(t) - ribbonScroll_->viewport()->width() / 2;
+        ribbonScroll_->horizontalScrollBar()->setValue(qMax(0, target));
     }
 
     // The day selector: which days have frames, newest first. Rebuilt on a
@@ -1614,6 +2138,11 @@ private:
     bool searchMode_ = false;
     int searchHits_ = 0;
     QPlainTextEdit *noteEdit_ = nullptr;
+    QLineEdit *slotEdit_ = nullptr;
+    QString slotDay_;
+    qint64 slotStart_ = 0;
+    qint64 slotEnd_ = 0;
+    int slotId_ = -1;
     QLabel *noteTitle_ = nullptr;
     QPushButton *filterAll_ = nullptr;
     QPushButton *filterNotes_ = nullptr;
@@ -1629,7 +2158,13 @@ private:
     int filterMode_ = 0;                      // 0 = all frames, 1 = annotated only
     int openTasks_ = 0;
     FramePreview *preview_ = nullptr;
-    DayTimeline *timeline_ = nullptr;
+    Ribbon *ribbon_ = nullptr;
+    DayStripHeader *dayHeader_ = nullptr;
+    QScrollArea *ribbonScroll_ = nullptr;
+    QVector<RibbonDay> ribbonDays_;
+    int pxPerHour_ = 60;
+    bool fit_ = false;
+    bool centred_ = false;
     QString videoSig_;
     QString daySig_;
     QString timelineSig_;
@@ -1661,6 +2196,8 @@ int main(int argc, char **argv)
     const bool headless = argc > 1 && QString::fromUtf8(argv[1]).startsWith("--action=");
     QString searchText;
     QString noteText;
+    QString slotSpec;
+    QString zoomSpec;
     bool noteGiven = false;
     QString filterGiven;
     bool searchGiven = false;
@@ -1674,6 +2211,12 @@ int main(int argc, char **argv)
             wantCollage = true;
         } else if (a.startsWith("--filter=")) {
             filterGiven = a.mid(QString("--filter=").size());
+        } else if (a.startsWith("--zoom=")) {
+            zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--slot=")) {
+            slotSpec = a.mid(QString("--slot=").size());
+        } else if (a == "--slot" && i + 1 < argc) {
+            slotSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--note=")) {
             noteGiven = true;
             noteText = a.mid(QString("--note=").size());
@@ -1712,6 +2255,11 @@ int main(int argc, char **argv)
             if (wantTasks) {
                 trace("sending tasks");
                 probe.write("tasks");
+            } else if (!zoomSpec.isEmpty()) {
+                probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!slotSpec.isEmpty()) {
+                trace("sending slot");
+                probe.write(QString("slot\t" + slotSpec).toUtf8());
             } else if (noteGiven) {
                 trace("sending note");
                 probe.write(QString("note\t" + noteText).toUtf8());
@@ -1761,6 +2309,10 @@ int main(int argc, char **argv)
         w.openTasks();
     else if (noteGiven)
         w.openNote(noteText);
+    else if (!slotSpec.isEmpty())
+        w.openSlot(slotSpec);
+    else if (!zoomSpec.isEmpty())
+        w.openZoom(zoomSpec);
     else if (!filterGiven.isEmpty())
         w.openFilter(filterGiven);
     else if (wantCollage)
