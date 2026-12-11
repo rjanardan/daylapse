@@ -487,6 +487,15 @@ class Ribbon : public QWidget
 public:
     explicit Ribbon(QWidget *parent = nullptr) : QWidget(parent)
     {
+        // A block is something you can inspect, so the pointer becomes an "i".
+        // Qt has no info cursor; the theme's information icon is the honest source.
+        const QIcon info = QIcon::fromTheme("dialog-information");
+        if (!info.isNull()) {
+            infoCursor_ = QCursor(info.pixmap(16, 16), 1, 1);
+            haveInfoCursor_ = true;
+        }
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "info cursor: %s\n", haveInfoCursor_ ? "from theme" : "fallback to arrow");
         setMouseTracking(true);
         setFixedHeight(kRibbonH);
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -901,6 +910,8 @@ private:
     QVector<RibbonDay> days_;
     int pxh_ = 60;
     qint64 selected_ = 0;
+    QCursor infoCursor_;
+    bool haveInfoCursor_ = false;
     int hoverX_ = -1;
     qint64 hoverSnap_ = -1;                  // empty cell under the pointer (draws the chip)
     qint64 hoverReadStart_ = 0;              // what the toolbar readout is showing
