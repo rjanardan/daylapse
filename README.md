@@ -154,7 +154,7 @@ The indexer runs inside the capture loop for each new frame, niced, and never fa
 
 The archive says what was on screen. The note says what it meant.
 
-- **A note on a frame** — select the moment, type in the box under the preview, `Ctrl+S` or wait a second for the autosave. Annotated rows carry a pencil (`✎`) in the list and `✎ Notes` filters the day down to them.
+- **A note on a frame** — select the moment and type in the box under the preview. It saves itself 0.7 s after you stop typing, when you leave the box, when you close the window and on quit; there is nothing to press. Annotated rows carry a pencil (`✎`) in the list and `✎ Notes` filters the day down to them.
 - **A note on the day** — the same box with no frame selected (after **Back to day**), for the recap: what this day was about.
 - **A task** — any line starting with `- [ ]` inside any note becomes a task, with `- [x]` closing it. `daylapse todo add "text"` and `daylapse todo done 3` work from a shell. **Tasks (N)** in the panel opens the list with checkboxes.
 
@@ -257,7 +257,7 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
 - **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; double-click opens the file.
 - **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and title. Double-click opens the full image.
-- **Note editor** — under the preview. Writes to the selected frame; with no frame selected it edits the day note. Autosaves after a pause, `Ctrl+S` forces it, and `- [ ]` lines become tasks.
+- **Note editor** — under the preview. Writes to the selected frame; with no frame selected it edits the day note. Saving is automatic — after a 0.7 s pause, on leaving the box, on close and on quit — with the status line confirming `note autosaved HH:MM:SS`. `Ctrl+S` still works as an immediate flush for anyone in the habit, and `- [ ]` lines become tasks.
 - **Timeline** — the whole day from midnight to midnight, with the first capture marked in the title. Blue bars are stretches where frames were captured, empty space is time the laptop was idle, asleep or off, and an amber strip underneath marks a deliberate pause. Click anywhere on it to jump to the nearest frame.
 - **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Open frames folder, Tasks, Show window and Quit. Closing the window leaves it running in the tray.
 
@@ -270,6 +270,7 @@ daylapse-gui --action=start|pause|resume|stop
 daylapse-gui --search "platform engineering"   # open the panel with a query
 daylapse-gui --search ""                       # drop the filter, back to today
 daylapse-gui --tasks                           # open the task list
+daylapse-gui --note "text for the current frame"  # drop a note in, autosaves
 daylapse-gui --hidden                          # start minimised to the tray
 ```
 

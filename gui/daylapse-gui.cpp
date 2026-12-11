@@ -695,7 +695,7 @@ public:
         noteHeader->addWidget(noteHint, 0);
         previewLay->addLayout(noteHeader);
         noteEdit_ = new QPlainTextEdit(this);
-        noteEdit_->setPlaceholderText("What happened here?  Ctrl+S saves");
+        noteEdit_->setPlaceholderText("What happened here?  Saved as you type, and when you leave the box");
         noteEdit_->setFixedHeight(88);
         previewLay->addWidget(noteEdit_);
         split->addWidget(previewBox);
@@ -746,6 +746,14 @@ public:
                     else if (cmd == "clear") clearSearch();
                     else if (cmd == "tasks") showTasks();
                     else if (cmd == "collage") showCollage();
+                    else if (cmd.startsWith("note\t")) {
+                        // Text arrives from a shell or a hotkey; the editor's own
+                        // autosave does the writing, exactly as when you type.
+                        const QString text = cmd.mid(QString("note\t").size());
+                        noteEdit_->setFocus();
+                        noteEdit_->setPlainText(text);
+                        noteEdit_->moveCursor(QTextCursor::End);
+                    }
                     else if (cmd.startsWith("search\t")) {
                         searchEdit_->setText(cmd.mid(QString("search\t").size()));
                         runSearch();
@@ -775,7 +783,6 @@ public:
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
         new QShortcut(QKeySequence("Ctrl+P"), this, [this] { pause(); });
-        new QShortcut(QKeySequence("Ctrl+S"), this, [this] { stop(); });
         connect(searchBtn_, &QPushButton::clicked, this, [this] { runSearch(); });
         connect(searchEdit_, &QLineEdit::returnPressed, this, [this] { runSearch(); });
         connect(clearBtn_, &QPushButton::clicked, this, [this] { clearSearch(); });
@@ -794,9 +801,12 @@ public:
         });
 
         // ---- notes and filters ---------------------------------------------------
+        // Notes save themselves. A 700 ms pause is long enough to batch typing and
+        // short enough that a stolen focus or a slammed laptop lid costs nothing;
+        // Ctrl+S remains as an immediate flush but is not the way the box works.
         noteSave_ = new QTimer(this);
         noteSave_->setSingleShot(true);
-        noteSave_->setInterval(1200);
+        noteSave_->setInterval(700);
         connect(noteSave_, &QTimer::timeout, this, [this] { saveNote(false); });
         connect(noteEdit_, &QPlainTextEdit::textChanged, this, [this] {
             if (loadingNote_)
@@ -804,6 +814,8 @@ public:
             noteDirty_ = true;
             noteSave_->start();
         });
+        noteEdit_->installEventFilter(this);
+        connect(qApp, &QCoreApplication::aboutToQuit, this, [this] { saveNote(false); });
         new QShortcut(QKeySequence::Save, this, [this] { saveNote(true); });
         connect(filterAll_, &QPushButton::clicked, this, [this] {
             filterMode_ = 0;
@@ -878,6 +890,14 @@ public:
     void openTasks() { showTasks(); }
     void openCollage() { showCollage(); }
 
+    void openNote(const QString &text)
+    {
+        showWindow();
+        noteEdit_->setPlainText(text);
+        noteEdit_->moveCursor(QTextCursor::End);
+        noteEdit_->setFocus();
+    }
+
     // Same code paths the buttons and tray menu call, reachable headlessly:
     //   daylapse-gui --action=start|pause|resume|stop
     int performAction(const QString &a)
@@ -890,8 +910,19 @@ public:
     }
 
 protected:
+    // Leaving the box is a save, and closing the window is a save: the note never
+    // depends on the person remembering a keystroke.
+    bool eventFilter(QObject *obj, QEvent *ev) override
+    {
+        if (obj == noteEdit_ && ev->type() == QEvent::FocusOut && noteDirty_)
+            saveNote(false);
+        return QMainWindow::eventFilter(obj, ev);
+    }
+
     void closeEvent(QCloseEvent *e) override
     {
+        if (noteDirty_)
+            saveNote(false);
         if (tray_->isVisible()) {
             hide();
             e->ignore();
@@ -1362,17 +1393,25 @@ private:
         p.waitForFinished(6000);
 
         noteDirty_ = false;
-        if (path.isEmpty())
-            dayNote_ = noteEdit_->toPlainText();
-        else if (frameMeta_.contains(path)) {
+        const QString text = noteEdit_->toPlainText();
+        bool hadNote = false;
+        if (path.isEmpty()) {
+            dayNote_ = text;
+        } else if (frameMeta_.contains(path)) {
             QStringList meta = frameMeta_.value(path);
             while (meta.size() < 4)
                 meta << QString();
-            meta[2] = noteEdit_->toPlainText();
+            hadNote = !meta[2].trimmed().isEmpty();
+            meta[2] = text;
             frameMeta_.insert(path, meta);
         }
-        statusBar()->showMessage(explicitSave ? "note saved" : "note autosaved", 2000);
-        if (!searchMode_)
+        statusBar()->showMessage(explicitSave
+                                     ? QString("note saved %1").arg(QTime::currentTime().toString("HH:mm:ss"))
+                                     : QString("note autosaved %1").arg(QTime::currentTime().toString("HH:mm:ss")),
+                                 2500);
+        // Only rebuild the list when the pencil appears or disappears; a full
+        // rebuild on every keystroke batch would steal the selection mid-sentence.
+        if (!searchMode_ && !path.isEmpty() && hadNote != !text.trimmed().isEmpty())
             refreshFrames(true);
     }
 
@@ -1579,6 +1618,8 @@ int main(int argc, char **argv)
     // silently because a tray copy already exists.
     const bool headless = argc > 1 && QString::fromUtf8(argv[1]).startsWith("--action=");
     QString searchText;
+    QString noteText;
+    bool noteGiven = false;
     bool searchGiven = false;
     bool wantTasks = false;
     bool wantCollage = false;
@@ -1588,6 +1629,12 @@ int main(int argc, char **argv)
             wantTasks = true;
         } else if (a == "--collage") {
             wantCollage = true;
+        } else if (a.startsWith("--note=")) {
+            noteGiven = true;
+            noteText = a.mid(QString("--note=").size());
+        } else if (a == "--note" && i + 1 < argc) {
+            noteGiven = true;
+            noteText = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--search=")) {
             searchGiven = true;
             searchText = a.mid(QString("--search=").size());
@@ -1620,6 +1667,9 @@ int main(int argc, char **argv)
             if (wantTasks) {
                 trace("sending tasks");
                 probe.write("tasks");
+            } else if (noteGiven) {
+                trace("sending note");
+                probe.write(QString("note\t" + noteText).toUtf8());
             } else if (wantCollage) {
                 trace("sending collage");
                 probe.write("collage");
@@ -1661,6 +1711,8 @@ int main(int argc, char **argv)
         w.searchFor(searchText);
     else if (wantTasks)
         w.openTasks();
+    else if (noteGiven)
+        w.openNote(noteText);
     else if (wantCollage)
         w.openCollage();
     else if (argc > 1 && QString(argv[1]) == "--hidden")
