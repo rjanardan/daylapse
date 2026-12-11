@@ -83,6 +83,36 @@ def db(create: bool = True) -> sqlite3.Connection:
               tokenize='unicode61'
             );
             CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+            CREATE TABLE IF NOT EXISTS notes (
+              id         INTEGER PRIMARY KEY,
+              day        TEXT NOT NULL,
+              epoch      INTEGER NOT NULL,
+              frame_path TEXT NOT NULL DEFAULT '',
+              kind       TEXT NOT NULL DEFAULT 'frame',   -- frame | day
+              text       TEXT NOT NULL,
+              created    INTEGER NOT NULL,
+              updated    INTEGER NOT NULL,
+              UNIQUE(frame_path, kind)
+            );
+            CREATE INDEX IF NOT EXISTS notes_day ON notes(day, epoch);
+            CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+              body,
+              day       UNINDEXED,
+              epoch     UNINDEXED,
+              frame_path UNINDEXED,
+              note_id   UNINDEXED,
+              tokenize='unicode61'
+            );
+            CREATE TABLE IF NOT EXISTS todos (
+              id         INTEGER PRIMARY KEY,
+              text       TEXT NOT NULL UNIQUE,
+              day        TEXT,
+              epoch      INTEGER,
+              frame_path TEXT NOT NULL DEFAULT '',
+              done       INTEGER NOT NULL DEFAULT 0,
+              created    INTEGER NOT NULL,
+              done_at    INTEGER
+            );
             """
         )
         con.commit()
@@ -130,6 +160,12 @@ def ocr(path: str, full: bool = False) -> str:
     return out.stdout.decode("utf-8", "replace")
 
 
+def word_score(text: str) -> int:
+    """Rough "does this look like language" score: alphabetic words of 4+ chars."""
+    words = re.findall(r"[A-Za-z][A-Za-z'-]{3,}", text or "")
+    return sum(1 for w in words if w.lower() not in {"http", "https", "www", "the"})
+
+
 def parse_strip(text: str) -> tuple[str, str]:
     """Return (title, url) from the strip text.
 
@@ -152,8 +188,7 @@ def parse_strip(text: str) -> tuple[str, str]:
     url = best.rstrip(".,;:)")
 
     def score(ln: str) -> int:
-        words = re.findall(r"[A-Za-z][A-Za-z'-]{3,}", ln)
-        return sum(1 for w in words if w.lower() not in {"http", "https", "www", "the"})
+        return word_score(ln)
 
     title = ""
     best_score = 0
@@ -415,24 +450,41 @@ def cmd_search(args) -> int:
 
     sessions = sessionize(rows)
     total = sum(s["frames"] for s in sessions)
+
+    # Notes are searched too: a thought you wrote at 15:00 is as findable as a
+    # title that said it.
+    notes: list[dict] = []
+    try:
+        for r in con.execute(
+            "SELECT n.id, n.day, n.epoch, n.frame_path, n.kind, n.text "
+            "FROM notes_fts t JOIN notes n ON n.id = t.note_id "
+            "WHERE notes_fts MATCH ? ORDER BY n.epoch ASC LIMIT 50",
+            (fts_query(args.query),),
+        ):
+            notes.append(dict(r))
+    except sqlite3.OperationalError:
+        pass
+
     if args.json:
         print(
             json.dumps(
                 {
                     "query": args.query,
                     "sessions": sessions,
+                    "notes": notes,
                     "total_frames": total,
                     "db": DB_PATH,
                 },
                 ensure_ascii=False,
             )
         )
-        return 0 if sessions else 2
+        return 0 if (sessions or notes) else 2
 
-    if not sessions:
+    if not sessions and not notes:
         print(f'no frames match "{args.query}"')
         return 2
-    print(f'{len(sessions)} session(s), {total} frames match "{args.query}"')
+    if sessions:
+        print(f'{len(sessions)} session(s), {total} frames match "{args.query}"')
     for s in sessions[: args.limit]:
         start = datetime.fromtimestamp(s["start"]).strftime("%b %d %H:%M")
         end = datetime.fromtimestamp(s["end"]).strftime("%H:%M")
@@ -444,6 +496,13 @@ def cmd_search(args) -> int:
         )
     if len(sessions) > args.limit:
         print(f"  … {len(sessions) - args.limit} more (raise --limit)")
+    if notes:
+        print(f"  {len(notes)} note(s) mention it:")
+        for n in notes[:6]:
+            stamp = datetime.fromtimestamp(n["epoch"]).strftime("%b %d %H:%M")
+            where = "day note" if n["kind"] == "day" else os.path.basename(n["frame_path"])
+            first = n["text"].splitlines()[0][:70]
+            print(f"    {stamp}  {where:<20}  {first}")
     return 0
 
 
@@ -485,6 +544,318 @@ def cmd_doctor(_args) -> int:
     return 0 if ok else 1
 
 
+# ------------------------------------------------------------- notes and tasks
+
+TODO_RE = re.compile(r"^\s*[-*]\s+\[( |x|X)\]\s+(.+?)\s*$")
+MAX_NOTE = 20000
+
+
+def frame_epoch(path: str) -> int:
+    base = os.path.basename(path)
+    if base.endswith(".jpg"):
+        base = base[:-4]
+    try:
+        return int(datetime.strptime(base, "%Y%m%d-%H%M%S").timestamp())
+    except ValueError:
+        return int(os.path.getmtime(path)) if os.path.exists(path) else int(time.time())
+
+
+def sync_todos(con, text: str, day: str, epoch: int, frame_path: str) -> int:
+    """`- [ ] thing` in a note is a task; `- [x]` marks it done.
+
+    Tasks survive the line being deleted from the note: a note is prose, a task
+    is a commitment, and silently dropping one because a sentence was reworded
+    would be the worst possible failure for a to-do list.
+    """
+    added = 0
+    now = int(time.time())
+    for line in text.splitlines():
+        m = TODO_RE.match(line)
+        if not m:
+            continue
+        done = 1 if m.group(1).lower() == "x" else 0
+        body = m.group(2).strip()[:500]
+        if not body:
+            continue
+        row = con.execute("SELECT id, done FROM todos WHERE text = ?", (body,)).fetchone()
+        if row is None:
+            con.execute(
+                "INSERT INTO todos(text, day, epoch, frame_path, done, created, done_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (body, day, epoch, frame_path, done, now, now if done else None),
+            )
+            added += 1
+        elif row["done"] != done:
+            con.execute(
+                "UPDATE todos SET done = ?, done_at = ? WHERE id = ?",
+                (done, now if done else None, row["id"]),
+            )
+    return added
+
+
+def _anchor(con, frame: str | None, day: str | None, at: int | None):
+    """Work out (day, epoch, kind, frame_path) for a note or task."""
+    if frame:
+        epoch = at or frame_epoch(frame)
+        return datetime.fromtimestamp(epoch).strftime("%Y-%m-%d"), epoch, "frame", frame
+    if at:
+        return datetime.fromtimestamp(at).strftime("%Y-%m-%d"), at, "day", ""
+    if day:
+        epoch = int(datetime.strptime(day, "%Y-%m-%d").timestamp())
+        return day, epoch, "day", ""
+    row = con.execute("SELECT day, epoch, path FROM frames ORDER BY epoch DESC LIMIT 1").fetchone()
+    if row:
+        return row["day"], row["epoch"], "day", ""
+    today = datetime.now().strftime("%Y-%m-%d")
+    return today, int(datetime.now().timestamp()), "day", ""
+
+
+def cmd_note(args) -> int:
+    con = db()
+    day, epoch, kind, frame = _anchor(con, args.frame, args.day, args.at)
+
+    if args.show:
+        row = con.execute(
+            "SELECT id, text, updated FROM notes WHERE frame_path = ? AND kind = ?",
+            (frame, kind),
+        ).fetchone()
+        print(row["text"] if row else "")
+        return 0
+
+    text = (args.text or "").strip()
+    if not text and not sys.stdin.isatty():
+        text = sys.stdin.read().strip()
+    if len(text) > MAX_NOTE:
+        print(f"note too long ({len(text)} chars, limit {MAX_NOTE})", file=sys.stderr)
+        return 1
+
+    now = int(time.time())
+    if not text:
+        con.execute("DELETE FROM notes WHERE frame_path = ? AND kind = ?", (frame, kind))
+        con.execute("DELETE FROM notes_fts WHERE frame_path = ?", (frame,))
+        con.commit()
+        print("note cleared")
+        return 0
+
+    con.execute(
+        "INSERT INTO notes(day, epoch, frame_path, kind, text, created, updated)"
+        " VALUES(?,?,?,?,?,?,?)"
+        " ON CONFLICT(frame_path, kind) DO UPDATE SET"
+        "   text = excluded.text, updated = excluded.updated, day = excluded.day,"
+        "   epoch = excluded.epoch",
+        (day, epoch, frame, kind, text, now, now),
+    )
+    row = con.execute(
+        "SELECT id FROM notes WHERE frame_path = ? AND kind = ?", (frame, kind)
+    ).fetchone()
+    con.execute("DELETE FROM notes_fts WHERE note_id = ?", (row["id"],))
+    con.execute(
+        "INSERT INTO notes_fts(body, day, epoch, frame_path, note_id) VALUES(?,?,?,?,?)",
+        (text, day, epoch, frame, row["id"]),
+    )
+    added = sync_todos(con, text, day, epoch, frame)
+    con.commit()
+    where = os.path.basename(frame) if frame else f"day {day}"
+    print(f"note saved for {where}" + (f", {added} new task(s)" if added else ""))
+    return 0
+
+
+def cmd_notes(args) -> int:
+    con = db(create=os.path.exists(DB_PATH))
+    sql = (
+        "SELECT id, day, epoch, frame_path, kind, text, updated FROM notes"
+    )
+    params: list = []
+    if args.day:
+        sql += " WHERE day = ?"
+        params.append(args.day)
+    sql += " ORDER BY epoch ASC"
+    rows = con.execute(sql, params).fetchall()
+    if args.json:
+        print(json.dumps([dict(r) for r in rows], ensure_ascii=False))
+        return 0 if rows else 2
+    if not rows:
+        print("no notes yet")
+        return 2
+    for r in rows:
+        stamp = datetime.fromtimestamp(r["epoch"]).strftime("%a %d %b %H:%M")
+        head = r["text"].splitlines()[0][:70]
+        where = "day note" if r["kind"] == "day" else os.path.basename(r["frame_path"])
+        print(f"  {stamp}  {where:<22}  {head}")
+    return 0
+
+
+def cmd_todo(args) -> int:
+    con = db()
+    now = int(time.time())
+    if args.action == "add":
+        text = " ".join(args.rest).strip()
+        if not text:
+            print("usage: daylapse todo add \"what to do\"", file=sys.stderr)
+            return 2
+        row = con.execute("SELECT id FROM todos WHERE text = ?", (text,)).fetchone()
+        if row:
+            print(f"task #{row['id']} already exists")
+            return 0
+        day, epoch, _kind, frame = _anchor(con, None, args.day, None)
+        cur = con.execute(
+            "INSERT INTO todos(text, day, epoch, frame_path, done, created)"
+            " VALUES(?,?,?,?,0,?)",
+            (text, day, epoch, frame, now),
+        )
+        con.commit()
+        print(f"task #{cur.lastrowid}: {text}")
+        return 0
+    if args.action in ("done", "open"):
+        done = 1 if args.action == "done" else 0
+        for raw in args.rest:
+            try:
+                tid = int(raw)
+            except ValueError:
+                print(f"not a task id: {raw}", file=sys.stderr)
+                return 2
+            con.execute(
+                "UPDATE todos SET done = ?, done_at = ? WHERE id = ?",
+                (done, now if done else None, tid),
+            )
+        con.commit()
+        print(f"marked {args.action}: {', '.join(args.rest)}")
+        return 0
+    return 2
+
+
+def cmd_todos(args) -> int:
+    con = db(create=os.path.exists(DB_PATH))
+    sql = "SELECT id, text, day, done, created FROM todos"
+    if not args.all:
+        sql += " WHERE done = 0"
+    sql += " ORDER BY done ASC, id ASC"
+    rows = con.execute(sql).fetchall()
+    if args.json:
+        print(json.dumps([dict(r) for r in rows], ensure_ascii=False))
+        return 0
+    if not rows:
+        print("no open tasks" if not args.all else "no tasks")
+        return 2
+    for r in rows:
+        box = "x" if r["done"] else " "
+        print(f"  [{box}] #{r['id']:<4} {r['text']}   ({r['day'] or '—'})")
+    return 0
+
+
+def cmd_meta(args) -> int:
+    """Everything the panel needs for one day, in a single call.
+
+    Without this the GUI would fork a process per selected frame to fetch its
+    note; with it, one call fills the whole list: title to display, note text to
+    edit, a marker for frames that carry notes.
+    """
+    con = db(create=os.path.exists(DB_PATH))
+    day = args.day or datetime.now().strftime("%Y-%m-%d")
+    frames = []
+    for r in con.execute(
+        "SELECT f.path, f.epoch, f.title, f.url, f.app, f.changed,"
+        "       (SELECT n.text FROM notes n WHERE n.frame_path = f.path AND n.kind = 'frame') AS note"
+        " FROM frames f WHERE f.day = ? ORDER BY f.epoch",
+        (day,),
+    ):
+        row = dict(r)
+        # OCR titles can be icon soup ("5 o T TG G 1. in left frane"); when the
+        # title is not language, the site or the app says more.
+        title = row.get("title") or ""
+        if word_score(title) >= 2:
+            row["label"] = title
+        else:
+            row["label"] = site_of(row.get("url") or "") or (row.get("app") or "")
+        frames.append(row)
+    day_note = con.execute(
+        "SELECT text FROM notes WHERE day = ? AND kind = 'day'", (day,)
+    ).fetchone()
+    print(
+        json.dumps(
+            {
+                "day": day,
+                "frames": frames,
+                "day_note": day_note["text"] if day_note else "",
+                "todo_count": con.execute(
+                    "SELECT COUNT(*) FROM todos WHERE done = 0"
+                ).fetchone()[0],
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_export(args) -> int:
+    """One markdown file per day: day note, notes on frames, open tasks."""
+    con = db(create=os.path.exists(DB_PATH))
+    day = args.day or datetime.now().strftime("%Y-%m-%d")
+    rows = con.execute(
+        "SELECT epoch, frame_path, kind, text FROM notes WHERE day = ? ORDER BY epoch ASC",
+        (day,),
+    ).fetchall()
+    todos = con.execute(
+        "SELECT text, done, epoch FROM todos WHERE day = ? ORDER BY done ASC, id ASC", (day,)
+    ).fetchall()
+    frames = con.execute(
+        "SELECT epoch, path, app, title, url, changed FROM frames WHERE day = ? ORDER BY epoch",
+        (day,),
+    ).fetchall()
+
+    lines = [
+        "---",
+        "type: day-log",
+        f"day: {day}",
+        f"created: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        "provenance: model",
+        "ai_tool: daylapse",
+        f"frames: {len(frames)}",
+        f"notes: {len(rows)}",
+        "tags: [daylapse, day-log]",
+        "---",
+        "",
+        f"**{day} — day log**",
+        "",
+    ]
+    day_notes = [r for r in rows if r["kind"] == "day"]
+    if day_notes:
+        # Task lines are lifted out of the prose and listed once, under Tasks.
+        body = "\n".join(
+            ln for ln in day_notes[0]["text"].splitlines() if not TODO_RE.match(ln)
+        ).strip()
+        if body:
+            lines += [body, ""]
+
+    if todos:
+        lines += ["**Tasks**", ""]
+        for t in todos:
+            lines.append(f"- [{'x' if t['done'] else ' '}] {t['text']}")
+        lines += [""]
+
+    frame_notes = [r for r in rows if r["kind"] == "frame"]
+    if frame_notes:
+        lines += ["**Annotated frames**", ""]
+        for r in frame_notes:
+            stamp = datetime.fromtimestamp(r["epoch"]).strftime("%H:%M")
+            lines.append(f"- **{stamp}** — {r['text'].replace(chr(10), ' ')}")
+            lines.append(f"  ![[{r['frame_path']}]]")
+        lines += [""]
+
+    captured = [f for f in frames]
+    if captured:
+        first = datetime.fromtimestamp(captured[0]["epoch"]).strftime("%H:%M")
+        last = datetime.fromtimestamp(captured[-1]["epoch"]).strftime("%H:%M")
+        lines += [f"**Captured** {len(captured)} frames, {first}–{last}", ""]
+
+    out = args.out or os.path.join(DATA_DIR, "notes", f"{day}.md")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines).rstrip() + "\n")
+    print(out)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="daylapse-index", add_help=True)
     sub = ap.add_subparsers(dest="cmd")
@@ -512,6 +883,39 @@ def main() -> int:
 
     pd = sub.add_parser("doctor", help="check the OCR toolchain")
     pd.set_defaults(func=cmd_doctor)
+
+    pn = sub.add_parser("note", help="write, read or clear a note on a frame or a day")
+    pn.add_argument("--frame")
+    pn.add_argument("--day")
+    pn.add_argument("--at", type=int)
+    pn.add_argument("--text")
+    pn.add_argument("--show", action="store_true", help="print the note instead of writing it")
+    pn.set_defaults(func=cmd_note)
+
+    pl = sub.add_parser("notes", help="list notes")
+    pl.add_argument("--day")
+    pl.add_argument("--json", action="store_true")
+    pl.set_defaults(func=cmd_notes)
+
+    pt = sub.add_parser("todo", help="add a task, or mark one done")
+    pt.add_argument("action", choices=["add", "done", "open"])
+    pt.add_argument("rest", nargs="*")
+    pt.add_argument("--day")
+    pt.set_defaults(func=cmd_todo)
+
+    ptd = sub.add_parser("todos", help="list tasks")
+    ptd.add_argument("--all", action="store_true")
+    ptd.add_argument("--json", action="store_true")
+    ptd.set_defaults(func=cmd_todos)
+
+    pe = sub.add_parser("export", help="write the day's markdown log")
+    pe.add_argument("day", nargs="?")
+    pe.add_argument("--out")
+    pe.set_defaults(func=cmd_export)
+
+    pm = sub.add_parser("meta", help="one day's frames, titles and notes as JSON")
+    pm.add_argument("--day")
+    pm.set_defaults(func=cmd_meta)
 
     args = ap.parse_args()
     if not getattr(args, "func", None):

@@ -2,7 +2,7 @@
 
 Screenshots of your desktop every N seconds, assembled into one video per day, plus a tray panel to start, pause, stop, browse and search what was captured.
 
-It answers two questions. At the end of a day: what did I actually do between nine and six? A day of sixty-second frames becomes roughly a minute of video. And across weeks: when did I watch that course, read that document, work on that project? The top strip of every frame — window title, tab title, address bar — is read with OCR into a local full-text index, so a query returns the sittings where it matched, with timestamps.
+It answers two questions. At the end of a day: what did I actually do between nine and six? And across weeks: when did I watch that course, read that document, work on that project? The top strip of every frame — window title, tab title, address bar — is read with OCR into a local full-text index, so a query returns the sittings where it matched, with timestamps. You can also write a note on any frame or on the whole day, and every `- [ ]` line in a note becomes a task. The day video still exists, but it is a command-line tool now, not a panel feature.
 
 ![daylapse control panel](docs/screenshot.png)
 
@@ -102,6 +102,11 @@ daylapse-gui                     # tray icon plus the control window
 | `daylapse search "words"` | when did I…? matching sittings with timestamps, durations and frame counts |
 | `daylapse index [--day D \| --all]` | OCR new frames into the text database; `--full` also reads the whole frame |
 | `daylapse db` | what the index holds: frames, changed frames, apps |
+| `daylapse note [--frame F] [TEXT]` | write, replace or clear a note on a moment (or the day) |
+| `daylapse notes [--day D]` | list notes |
+| `daylapse todo add "text"`, `daylapse todo done N` | tasks; `- [ ] text` in a note does the same |
+| `daylapse todos [--all]` | open tasks |
+| `daylapse export [YYYY-MM-DD]` | write the day's markdown log |
 | `daylapse doctor` | check the current session: desktop, grabber candidates, which one produces a usable frame |
 | `daylapse size` | disk use per day |
 | `daylapse config` | show effective settings and the config file path |
@@ -143,6 +148,26 @@ Full-frame OCR costs about 1.9 s per frame and garbles small interface text, so 
 Cost measured on this repository's own archive: 363 frames indexed in 88 seconds, of which 120 reused the previous frame's text because the screen had not changed. A day of text is about 1 MB; the database held a year's worth of frames in single-digit megabytes.
 
 The indexer runs inside the capture loop for each new frame, niced, and never fails the capture: if `tesseract` is missing the frame is still recorded and the video still builds.
+
+## Notes and tasks
+
+The archive says what was on screen. The note says what it meant.
+
+- **A note on a frame** — select the moment, type in the box under the preview, `Ctrl+S` or wait a second for the autosave. Annotated rows carry a pencil (`✎`) in the list and `✎ Notes` filters the day down to them.
+- **A note on the day** — the same box with no frame selected (after **Back to day**), for the recap: what this day was about.
+- **A task** — any line starting with `- [ ]` inside any note becomes a task, with `- [x]` closing it. `daylapse todo add "text"` and `daylapse todo done 3` work from a shell. **Tasks (N)** in the panel opens the list with checkboxes.
+
+```
+daylapse note --frame ~/Videos/daylapse/frames/2026-12-11/20261211-091900.jpg "Started the panel rework"
+daylapse note --day 2026-12-11 "Mostly on the course; two hours lost to packaging."
+daylapse notes --day 2026-12-11
+daylapse todos
+daylapse export 2026-12-11        # → ~/.local/share/daylapse/notes/2026-12-11.md
+```
+
+The export is the bridge to a real journal: frontmatter, the day note, the tasks as markdown checkboxes, each annotated frame with its time and an embed, and a one-line summary of what was captured. Nothing leaves the machine, and the SQLite file is the index, not the archive — the markdown is what you keep.
+
+Tasks are strings, deduplicated by text. Deleting the `- [ ]` line from a note does not delete the task; close it with `todo done` instead. Notes match search too, so a phrase you wrote is findable even when no screen ever showed it.
 
 ## Configuration
 
@@ -190,18 +215,18 @@ Measured on 1080p JPEG frames averaging 225 KB.
 ```
 ┌─ Capturing ──────────────── 60 s interval · newest just now ──── Interval [60 s] ┐
 │ [Start] [Pause] [Stop]                                                            │
-│ Frames: ~/Videos/daylapse/frames  [Frames folder] [Videos folder] [day ▾] [Build] │
-│ Search: [ platform engineering        ] [Search] [Back to day]   18 sittings      │
+│ Frames: ~/Videos/daylapse/frames  [Frames folder] [Tasks (3)] [2026-12-11 ▾]      │
+│ Search: [ when did I…                    ]              [Search]                  │
 ├───────────────────────┬──────────────────────────────────────────────────────────┤
-│ Results — "platform…" │ Preview                                                  │
-│ Dec 10 17:53–18:23    │   ┌────────────────────────────────────────────┐         │
-│ · 30 min · 25 frames  │   │         the frame you picked               │         │
-│ platformengineering…  │   └────────────────────────────────────────────┘         │
-│ Dec 10 18:51–18:54  ◄ │   Dec 10, 17:53 · result 4 of 18 · 2026-12-10             │
-│ · 2 min · 4 frames    │   Videos: [2026-12-10 · 2.2 MB · 01:42 ▾] [Open video]   │
-│ platformengineering…  │                                                          │
+│ Frames today    All ✎ │ Preview                                                  │
+│   09:14 Hermes — …    │   ┌────────────────────────────────────────────┐         │
+│ ✎ 09:15 Konsole — …   │   │            selected frame, scaled          │         │
+│   09:16 Chrome — …  ◄ │   └────────────────────────────────────────────┘         │
+│   09:17 Chrome — …    │   09:15 · 41 of 63 · Konsole — build log                 │
+│                       │ Note for this frame      - [ ] text becomes a task       │
+│                       │ [ what happened here…                                 ]  │
 ├───────────────────────┴──────────────────────────────────────────────────────────┤
-│ 2026-12-10, first frame 12:10                                                    │
+│ Today — 2026-12-11, first frame 00:31                                            │
 │ ▣ captured  ▣ paused  ▣ idle or asleep                                           │
 │ ▁▁▁▁▂▂▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▁▁▂▂▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃                          │
 │ 00   02   04   06   08   10   12   14   16   18   20   22   24                   │
@@ -211,13 +236,13 @@ Measured on 1080p JPEG frames averaging 225 KB.
 - **Status line** — Capturing (red), Paused (amber) or Stopped, with the interval, the age of the newest frame and the grabber in use.
 - **Transport row** — Start, Pause, Stop. Pause sends `SIGSTOP` to the capture process, resume sends `SIGCONT`, stop shuts the unit down. The frame count for the day lives in the frames header and the day selector.
 - **Interval box** — writes `interval` to the config file, then restarts the service so the new value applies.
-- **Folder row** — the frames path, buttons that open the frames and videos directories, a day selector and **Build video**.
-- **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day** or Escape returns to the frame list. The right-hand label counts what matched.
-- **Frames pane** — today's frames with capture time and size. Up and down arrows walk through the day and the preview follows; the list keeps following the newest frame until you move away from it. Double-click opens the file in the image viewer.
-- **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and size. Double-click opens the full image.
-- **Videos** — a compact selector under the preview lists the rendered MP4s; **Open video** plays the chosen one.
+- **Folder row** — the frames path, a button that opens the frames directory, **Tasks (N)** with the open count, and a day selector for browsing earlier days.
+- **Search row** — a query box for the archive (Ctrl+F). Results replace the frames list: each row is a sitting with its span, duration and frame count, and the site or application underneath. Selecting one shows that frame and moves the timeline to its day; **Back to day**, Escape, or Enter on an empty box returns to today.
+- **Frames pane** — one row per frame: capture time and what the screen was about (window title, falling back to the site or the application). A pencil marks frames that carry a note, and the `All` / `✎ Notes` buttons filter the day. Up and down arrows walk the day; double-click opens the file.
+- **Preview pane** — the selected frame, scaled to the pane, captioned with its time, position and title. Double-click opens the full image.
+- **Note editor** — under the preview. Writes to the selected frame; with no frame selected it edits the day note. Autosaves after a pause, `Ctrl+S` forces it, and `- [ ]` lines become tasks.
 - **Timeline** — the whole day from midnight to midnight, with the first capture marked in the title. Blue bars are stretches where frames were captured, empty space is time the laptop was idle, asleep or off, and an amber strip underneath marks a deliberate pause. Click anywhere on it to jump to the nearest frame.
-- **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Build today's video, Open frames folder, Open videos folder, Show window and Quit. Closing the window leaves it running in the tray.
+- **Tray icon** — dark badge with a red dot while capturing, amber when paused, grey when stopped. A click toggles the window; the menu offers Start, Pause, Stop, Open frames folder, Tasks, Show window and Quit. Closing the window leaves it running in the tray.
 
 The panel writes pause and resume stamps to `~/.local/share/daylapse/events.log`, which is where the amber pause strips come from. A pause issued with `systemctl` from a shell leaves no stamp and shows up as an ordinary gap.
 
@@ -225,7 +250,10 @@ Scripts and shortcuts can use the same actions without the window:
 
 ```bash
 daylapse-gui --action=start|pause|resume|stop
-daylapse-gui --hidden        # start minimised to the tray
+daylapse-gui --search "platform engineering"   # open the panel with a query
+daylapse-gui --search ""                       # drop the filter, back to today
+daylapse-gui --tasks                           # open the task list
+daylapse-gui --hidden                          # start minimised to the tray
 ```
 
 Only one instance runs. A second launch hands its request to the running copy over a local socket, so clicking the launcher brings the window forward instead of starting a duplicate. The GUI costs about 73 MB resident and 0.17 percent of one core while polling once every three seconds.
@@ -252,7 +280,13 @@ The Plasma path is the one exercised during development. The XFCE, Hyprland and 
 
 Capture is Linux-only: it drives a systemd user unit and a desktop grabber. The panel builds wherever Qt 6 does, and everything it shows comes from the frame directory. `docs/PORTABILITY.md` has per-distribution install steps, the measured Ubuntu 24.04 result, the Windows assessment and what a port would need.
 
-## Journaling with the video
+## Journaling
+
+Three ways out of the archive, in increasing effort:
+
+1. **Scrub the timeline and read the frames** — the fastest way to remember a day.
+2. **Note as you go, export at the end** — `daylapse export` writes one markdown file with the day note, the tasks and every annotated frame with its time.
+3. **`daylapse build`** — the day video, still one command, no panel widgets. Handy for a quick skim of a busy day, and the only artifact that survives pruning the frames.
 
 A day of frames answers "what was on screen at 14:20". A window log answers "how long was I in the editor". [ActivityWatch](https://activitywatch.net/) covers the second question; on Wayland it bundles a watcher that reads the active window through a KWin script on Plasma, a wlroots protocol on Hyprland and Sway, and a GNOME Shell extension on GNOME. Run both and the journal entry writes itself.
 

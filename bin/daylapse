@@ -8,6 +8,11 @@
 #   daylapse search "words" [--day D] [--json] [--limit N]        when did I…? spans with timestamps
 #   daylapse index [--day D | --all] [--full] [--force]           OCR the top strip of frames into the database
 #   daylapse db [--day D]                                        what the index holds
+#   daylapse note [--frame F] [--day D] [TEXT]                    note on a moment, or on the whole day
+#   daylapse notes [--day D]                                     list notes
+#   daylapse todo add "text" | daylapse todo done N              tasks ("- [ ] text" in a note also works)
+#   daylapse todos [--all]                                       open tasks
+#   daylapse export [YYYY-MM-DD] [--out PATH]                    one markdown file for the day
 #   daylapse status                                              frames today, newest age, disk use
 #   daylapse doctor                                              check this session before capturing
 #   daylapse size                                                per-day disk use
@@ -403,10 +408,35 @@ case "${1:-help}" in
     [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
     exec "$INDEX" stats "$@"
     ;;
+  note)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" note "$@"
+    ;;
+  notes)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" notes "$@"
+    ;;
+  todo)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" todo "$@"
+    ;;
+  todos)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" todos "$@"
+    ;;
+  export)
+    shift
+    [[ -n "$INDEX" ]] || die "daylapse-index not found next to $0"
+    exec "$INDEX" export "$@"
+    ;;
   status)  cmd_status ;;
   size)    cmd_size ;;
   doctor)  cmd_doctor ;;
   config)  shift; cmd_config "$@" ;;
-  help|-h|--help) sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|-h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$1' (try: daylapse help)" ;;
 esac

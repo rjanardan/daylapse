@@ -24,6 +24,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QShortcut>
+#include <QPlainTextEdit>
+#include <QDialogButtonBox>
+#include <QHash>
 #include <algorithm>
 #include <functional>
 
@@ -589,17 +592,16 @@ public:
         framesPath_->setTextInteractionFlags(Qt::TextSelectableByMouse);
         framesPath_->setToolTip(framesDir());
         auto *openFrames = new QPushButton(QIcon::fromTheme("folder-open"), "Frames folder", this);
-        auto *openVideos = new QPushButton(QIcon::fromTheme("folder-videos"), "Videos folder", this);
+        tasksBtn_ = new QPushButton(QIcon::fromTheme("view-task"), "Tasks", this);
+        tasksBtn_->setToolTip("Open tasks; any \"- [ ] text\" line in a note becomes one");
         dayCombo_ = new QComboBox(this);
-        dayCombo_->setToolTip("Day to render");
+        dayCombo_->setToolTip("Day to view");
         dayCombo_->setMinimumContentsLength(22);
-        buildBtn_ = new QPushButton(QIcon::fromTheme("media-record"), "Build video", this);
         folderRow->addWidget(new QLabel("Frames:", this));
         folderRow->addWidget(framesPath_, 1);
         folderRow->addWidget(openFrames);
-        folderRow->addWidget(openVideos);
+        folderRow->addWidget(tasksBtn_, 0);
         folderRow->addWidget(dayCombo_, 0);
-        folderRow->addWidget(buildBtn_, 0);
         outer->addLayout(folderRow);
 
         // ---- search ------------------------------------------------------------
@@ -638,13 +640,27 @@ public:
         framesLay->setContentsMargins(0, 0, 0, 0);
         framesTitle_ = new QLabel("Frames today", this);
         framesTitle_->setStyleSheet("font-weight: 600;");
+        filterAll_ = new QPushButton("All", this);
+        filterNotes_ = new QPushButton("✎ Notes", this);
+        for (QPushButton *b : {filterAll_, filterNotes_}) {
+            b->setCheckable(true);
+            b->setFlat(true);
+            b->setFixedHeight(22);
+        }
+        filterAll_->setChecked(true);
+        auto *filterRow = new QHBoxLayout;
+        filterRow->setContentsMargins(0, 0, 0, 0);
+        filterRow->setSpacing(4);
+        filterRow->addWidget(framesTitle_, 1);
+        filterRow->addWidget(filterAll_, 0);
+        filterRow->addWidget(filterNotes_, 0);
+        framesLay->addLayout(filterRow);
         framesList_ = new QListWidget(this);
         framesList_->setAlternatingRowColors(true);
         framesList_->setUniformItemSizes(true);
         framesList_->setWordWrap(true);        // search results carry a second line
         framesList_->setToolTip("Up and down arrows walk through the day; "
                                 "double-click opens the file");
-        framesLay->addWidget(framesTitle_);
         framesLay->addWidget(framesList_, 1);
         split->addWidget(framesBox);
 
@@ -657,15 +673,28 @@ public:
         previewLay->addWidget(previewTitle);
         previewLay->addWidget(preview_, 1);
 
-        auto *videoRow = new QHBoxLayout;
-        videoRow->setContentsMargins(0, 0, 0, 0);
-        videosCombo_ = new QComboBox(this);
-        videosCombo_->setToolTip("Videos rendered so far");
-        auto *openVideo = new QPushButton(QIcon::fromTheme("video-x-generic"), "Open video", this);
-        videoRow->addWidget(new QLabel("Videos:", this));
-        videoRow->addWidget(videosCombo_, 1);
-        videoRow->addWidget(openVideo);
-        previewLay->addLayout(videoRow);
+        // ---- note editor --------------------------------------------------------
+        // The video selector that used to live here is gone: the day video is a
+        // CLI concern now. This is the human half of the record — what the frame
+        // cannot say.
+        auto *noteHeader = new QHBoxLayout;
+        noteTitle_ = new QLabel("Note for this frame", this);
+        noteTitle_->setStyleSheet("font-weight: 600;");
+        auto *noteHint = new QLabel("- [ ] text becomes a task", this);
+        {
+            QPalette pal = noteHint->palette();
+            QColor c = pal.color(QPalette::WindowText);
+            c.setAlphaF(0.6);
+            pal.setColor(QPalette::WindowText, c);
+            noteHint->setPalette(pal);
+        }
+        noteHeader->addWidget(noteTitle_, 1);
+        noteHeader->addWidget(noteHint, 0);
+        previewLay->addLayout(noteHeader);
+        noteEdit_ = new QPlainTextEdit(this);
+        noteEdit_->setPlaceholderText("What happened here?  Ctrl+S saves");
+        noteEdit_->setFixedHeight(88);
+        previewLay->addWidget(noteEdit_);
         split->addWidget(previewBox);
         split->setSizes({340, 760});
         outer->addWidget(split, 1);
@@ -688,9 +717,8 @@ public:
         actPause_ = menu->addAction(QIcon::fromTheme("media-playback-pause"), "Pause capture");
         actStop_ = menu->addAction(QIcon::fromTheme("media-playback-stop"), "Stop capture");
         menu->addSeparator();
-        actBuild_ = menu->addAction(QIcon::fromTheme("media-record"), "Build today's video");
         actFrames_ = menu->addAction(QIcon::fromTheme("folder-open"), "Open frames folder");
-        actVideos_ = menu->addAction(QIcon::fromTheme("folder-videos"), "Open videos folder");
+        actTasks_ = menu->addAction(QIcon::fromTheme("view-task"), "Tasks");
         menu->addSeparator();
         actShow_ = menu->addAction("Show window");
         actQuit_ = menu->addAction(QIcon::fromTheme("application-exit"), "Quit");
@@ -712,6 +740,8 @@ public:
                     else if (cmd == "hide") hide();
                     else if (cmd == "toggle") toggleWindow();
                     else if (cmd == "quit") qApp->quit();
+                    else if (cmd == "clear") clearSearch();
+                    else if (cmd == "tasks") showTasks();
                     else if (cmd.startsWith("search\t")) {
                         searchEdit_->setText(cmd.mid(QString("search\t").size()));
                         runSearch();
@@ -732,17 +762,10 @@ public:
         connect(actStart_, &QAction::triggered, this, [this] { resumeOrStart(); });
         connect(actPause_, &QAction::triggered, this, [this] { pause(); });
         connect(actStop_, &QAction::triggered, this, [this] { stop(); });
-        connect(actBuild_, &QAction::triggered, this, [this] { buildSelected(todayString()); });
-        connect(buildBtn_, &QPushButton::clicked, this, [this] {
-            buildSelected(dayCombo_->currentData().toString());
-        });
         connect(actFrames_, &QAction::triggered, this, [this] { openPath(framesDir()); });
-        connect(actVideos_, &QAction::triggered, this, [this] { openPath(videosDir()); });
+        connect(actTasks_, &QAction::triggered, this, [this] { showTasks(); });
+        connect(tasksBtn_, &QPushButton::clicked, this, [this] { showTasks(); });
         connect(openFrames, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
-        connect(openVideos, &QPushButton::clicked, this, [this] { openPath(videosDir()); });
-        connect(openVideo, &QPushButton::clicked, this, [this] {
-            openPath(videosCombo_->currentData().toString());
-        });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
@@ -763,6 +786,31 @@ public:
         new QShortcut(QKeySequence(Qt::Key_Escape), this, [this] {
             if (searchMode_)
                 clearSearch();
+        });
+
+        // ---- notes and filters ---------------------------------------------------
+        noteSave_ = new QTimer(this);
+        noteSave_->setSingleShot(true);
+        noteSave_->setInterval(1200);
+        connect(noteSave_, &QTimer::timeout, this, [this] { saveNote(false); });
+        connect(noteEdit_, &QPlainTextEdit::textChanged, this, [this] {
+            if (loadingNote_)
+                return;
+            noteDirty_ = true;
+            noteSave_->start();
+        });
+        new QShortcut(QKeySequence::Save, this, [this] { saveNote(true); });
+        connect(filterAll_, &QPushButton::clicked, this, [this] {
+            filterMode_ = 0;
+            filterAll_->setChecked(true);
+            filterNotes_->setChecked(false);
+            applyFilter();
+        });
+        connect(filterNotes_, &QPushButton::clicked, this, [this] {
+            filterMode_ = 1;
+            filterNotes_->setChecked(true);
+            filterAll_->setChecked(false);
+            applyFilter();
         });
         connect(tray_, &QSystemTrayIcon::activated, this,
                 [this](QSystemTrayIcon::ActivationReason r) {
@@ -821,6 +869,8 @@ public:
         runSearch();
         showWindow();
     }
+
+    void openTasks() { showTasks(); }
 
     // Same code paths the buttons and tray menu call, reachable headlessly:
     //   daylapse-gui --action=start|pause|resume|stop
@@ -907,20 +957,6 @@ private:
         refresh();
     }
 
-    void buildSelected(const QString &day)
-    {
-        if (day.isEmpty()) {
-            statusBar()->showMessage("pick a day first", 4000);
-            return;
-        }
-        statusBar()->showMessage("building " + day + " …");
-        QApplication::setOverrideCursor(Qt::BusyCursor);
-        const QString out = run("daylapse build " + day + " 2>&1", 600000);
-        QApplication::restoreOverrideCursor();
-        statusBar()->showMessage(out.isEmpty() ? "build finished" : out.right(160), 8000);
-        refresh();
-    }
-
     static QString indexDb()
     {
         return QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
@@ -933,8 +969,12 @@ private:
     void runSearch()
     {
         const QString q = searchEdit_->text().trimmed();
-        if (q.isEmpty())
+        if (q.isEmpty()) {
+            // Enter on an empty box means "drop the filter", the way it does in
+            // every other list. Showing nothing here reads as a broken search.
+            clearSearch();
             return;
+        }
         if (!QFileInfo::exists(indexDb())) {
             statusBar()->showMessage("no text index yet — run: daylapse index --all", 6000);
             return;
@@ -955,6 +995,7 @@ private:
         searchQuery_ = q;
         followTail_ = false;
         framesList_->setUniformItemSizes(false);   // two-line rows
+        framesList_->setWordWrap(true);
         {
             QSignalBlocker block(framesList_);
             framesList_->clear();
@@ -981,6 +1022,22 @@ private:
                 item->setData(Qt::UserRole + 3,
                               paths.isEmpty() ? QString() : paths.at(0).toString());
                 item->setToolTip(s.value("title").toString() + "\n" + s.value("url").toString());
+                framesList_->addItem(item);
+            }
+            // Your own words match too, and they are the only hits that can be
+            // about something the screen never showed.
+            for (const QJsonValue &v : root.value("notes").toArray()) {
+                const QJsonObject n = v.toObject();
+                const qint64 epoch = static_cast<qint64>(n.value("epoch").toDouble());
+                const QString text = n.value("text").toString();
+                auto *item = new QListWidgetItem(
+                    QString("✎ your note   %1\n%2")
+                        .arg(QDateTime::fromSecsSinceEpoch(epoch).toString("MMM dd HH:mm"),
+                             text.simplified().left(80)));
+                item->setData(Qt::UserRole + 1, n.value("day").toString());
+                item->setData(Qt::UserRole + 2, epoch);
+                item->setData(Qt::UserRole + 3, n.value("frame_path").toString());
+                item->setToolTip(text);
                 framesList_->addItem(item);
             }
         }
@@ -1010,7 +1067,17 @@ private:
         followTail_ = true;
         framesList_->setUniformItemSizes(true);
         timelineSig_.clear();
-        refreshFrames();
+        // Back to today, always. The viewed day followed the last result you
+        // clicked, and leaving it there made "Back to day" feel like a bug.
+        viewDay_ = todayString();
+        {
+            QSignalBlocker block(dayCombo_);
+            const int idx = dayCombo_->findData(viewDay_);
+            if (idx >= 0)
+                dayCombo_->setCurrentIndex(idx);
+        }
+        metaDay_.clear();
+        refreshFrames(true);
         refreshTimeline();
         framesList_->setFocus();
     }
@@ -1024,6 +1091,13 @@ private:
         const QString day = item->data(Qt::UserRole + 1).toString();
         const qint64 start = item->data(Qt::UserRole + 2).toLongLong();
         const QString path = item->data(Qt::UserRole + 3).toString();
+        if (path.isEmpty()) {
+            // A hit that only a note matched: show that day and hand the text to
+            // the editor, since there is no particular frame to look at.
+            if (!day.isEmpty())
+                showDay(day);
+            return;
+        }
         if (!QFileInfo::exists(path))
             return;
 
@@ -1095,24 +1169,64 @@ private:
         actShow_->setText(isVisible() ? "Hide window" : "Show window");
 
         refreshFrames();
-        refreshVideos();
+        refreshDays();
         refreshTimeline();
     }
 
-    void refreshFrames()
+    // One process call per day, not per frame: titles, notes and the task count
+    // all arrive together from `daylapse-index meta`.
+    void fetchMeta(const QString &day, bool force = false)
+    {
+        if (!force && day == metaDay_ && !frameMeta_.isEmpty())
+            return;
+        frameMeta_.clear();
+        dayNote_.clear();
+        const QString json = run(QString("daylapse-index meta --day %1").arg(day), 8000);
+        const QJsonDocument doc = QJsonDocument::fromJson(json.toUtf8());
+        if (!doc.isObject())
+            return;
+        const QJsonObject root = doc.object();
+        dayNote_ = root.value("day_note").toString();
+        openTasks_ = root.value("todo_count").toInt();
+        for (const QJsonValue &v : root.value("frames").toArray()) {
+            const QJsonObject f = v.toObject();
+            frameMeta_.insert(
+                f.value("path").toString(),
+                {f.value("label").toString(), f.value("url").toString(),
+                 f.value("note").toString(), QString::number(f.value("changed").toInt())});
+        }
+        metaDay_ = day;
+        tasksBtn_->setText(openTasks_ > 0 ? QString("Tasks (%1)").arg(openTasks_) : QString("Tasks"));
+    }
+
+    void applyFilter() { refreshFrames(true); }
+
+    void refreshFrames(bool force = false)
     {
         if (searchMode_)
             return;                 // results own the list until "Back to day"
+        framesList_->setWordWrap(false);   // one line per frame; the pencil must not wrap
         const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
         QDir dir(framesDir() + "/" + day);
         const auto files = dir.entryInfoList({"*.jpg"}, QDir::Files, QDir::Name);
-        framesTitle_->setText(day == todayString()
+        fetchMeta(day);
+        if (frameMeta_.size() < files.size())
+            fetchMeta(day, true);      // a frame arrived since the last meta call
+
+        int shown = 0;
+        for (const auto &fi : files)
+            if (filterMode_ == 0 || !frameMeta_.value(fi.absoluteFilePath()).value(2).isEmpty())
+                ++shown;
+        const QString label = day == todayString()
                                   ? QString("Frames today — %1 (%2)").arg(day).arg(files.size())
-                                  : QString("Frames — %1 (%2)").arg(day).arg(files.size()));
+                                  : QString("Frames — %1 (%2)").arg(day).arg(files.size());
+        framesTitle_->setText(filterMode_ == 1
+                                  ? QString("%1 · %2 annotated").arg(label).arg(shown)
+                                  : label);
 
         const QString keep = currentFramePath();
-        if (framesList_->count() == files.size() && files.size() > 0) {
-            // same number of entries: only refresh the newest row's size
+        if (!force && framesList_->count() == shown && shown > 0) {
+            // same number of entries: only refresh the newest row's title
             return;
         }
         const bool wasTail = followTail_;
@@ -1120,13 +1234,35 @@ private:
         QSignalBlocker block(framesList_);
         framesList_->clear();
         for (const auto &fi : files) {
+            const QString path = fi.absoluteFilePath();
+            const QStringList meta = frameMeta_.value(path);
+            const QString note = meta.value(2);
+            if (filterMode_ == 1 && note.isEmpty())
+                continue;
+
             const QString n = fi.completeBaseName();      // 20261207-214600
             const QString time = n.section('-', 1, 1);
             const QString pretty = time.size() == 6
-                                       ? time.left(2) + ":" + time.mid(2, 2) + ":" + time.right(2)
+                                       ? time.left(2) + ":" + time.mid(2, 2)
                                        : n;
-            auto *item = new QListWidgetItem(pretty + QString("   %1 KB").arg(fi.size() / 1024));
-            item->setData(Qt::UserRole, fi.absoluteFilePath());
+            // The title is what the frame was about; its size never was.
+            QString what = meta.value(0);
+            if (what.isEmpty())
+                what = meta.value(1);                     // url, then app
+            if (what.isEmpty())
+                what = "—";                               // captured, not indexed yet
+            what.replace('\n', ' ');
+            if (what.size() > 42)
+                what = what.left(39) + "…";
+
+            // The pencil leads the row so it survives elision: an annotated
+            // frame must be visible without widening the pane.
+            auto *item = new QListWidgetItem(
+                QString("%1 %2  %3").arg(note.isEmpty() ? " " : "✎", pretty, what));
+            item->setData(Qt::UserRole, path);
+            item->setToolTip(QString("%1\n%2\n%3  ·  %4 KB")
+                                 .arg(path, meta.value(0), meta.value(1))
+                                 .arg(fi.size() / 1024));
             framesList_->addItem(item);
         }
 
@@ -1164,12 +1300,109 @@ private:
             return;
         }
         const QString path = item->data(Qt::UserRole).toString();
-        const QString stamp = item->text().section("   ", 0, 0);
-        const QString size = item->text().section("   ", 1, 1);
+        if (path.isEmpty())
+            return;   // a search row for a day note has no frame of its own
+        const QString stamp = QDateTime::fromSecsSinceEpoch(frameEpoch(path)).toString("HH:mm");
         const int idx = framesList_->row(item) + 1;
-        preview_->setFrame(path, QString("%1   ·   %2 of %3   ·   %4")
-                                      .arg(stamp).arg(idx).arg(framesList_->count()).arg(size));
+        const QString what = frameMeta_.value(path).value(0);
+        preview_->setFrame(path, QString("%1   ·   %2 of %3%4")
+                                      .arg(stamp)
+                                      .arg(idx)
+                                      .arg(framesList_->count())
+                                      .arg(what.isEmpty() ? QString() : "   ·   " + what));
         timeline_->setSelected(frameEpoch(path));
+        loadNoteFor(path);
+    }
+
+    // The editor follows the selection, but never throws away unsaved typing:
+    // arrow-keying through a day should not cost you a sentence.
+    void loadNoteFor(const QString &path)
+    {
+        if (noteDirty_ && path == notePath_)
+            return;
+        if (noteDirty_)
+            saveNote(true);
+        notePath_ = path;
+        loadingNote_ = true;
+        noteEdit_->setPlainText(path.isEmpty() ? dayNote_ : frameMeta_.value(path).value(2));
+        loadingNote_ = false;
+        noteDirty_ = false;
+        noteTitle_->setText(path.isEmpty() ? "Day note" : "Note for this frame");
+    }
+
+    void saveNote(bool explicitSave)
+    {
+        if (!noteDirty_ && !explicitSave)
+            return;
+        const QString path = notePath_;
+        QString cmd;
+        if (path.isEmpty()) {
+            const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
+            cmd = QString("daylapse-index note --day %1").arg(day);
+        } else {
+            QString escaped = path;
+            escaped.replace("'", "'\\''");
+            cmd = QString("daylapse-index note --frame '%1'").arg(escaped);
+        }
+
+        QProcess p;
+        p.start("/bin/bash", {"-lc", cmd});
+        if (!p.waitForStarted(2000)) {
+            statusBar()->showMessage("could not start daylapse-index", 5000);
+            return;
+        }
+        p.write(noteEdit_->toPlainText().toUtf8());
+        p.closeWriteChannel();
+        p.waitForFinished(6000);
+
+        noteDirty_ = false;
+        if (path.isEmpty())
+            dayNote_ = noteEdit_->toPlainText();
+        else if (frameMeta_.contains(path)) {
+            QStringList meta = frameMeta_.value(path);
+            while (meta.size() < 4)
+                meta << QString();
+            meta[2] = noteEdit_->toPlainText();
+            frameMeta_.insert(path, meta);
+        }
+        statusBar()->showMessage(explicitSave ? "note saved" : "note autosaved", 2000);
+        if (!searchMode_)
+            refreshFrames(true);
+    }
+
+    void showTasks()
+    {
+        const QString json = run("daylapse-index todos --json", 6000);
+        const QJsonArray arr = QJsonDocument::fromJson(json.toUtf8()).array();
+
+        QDialog dlg(this);
+        dlg.setWindowTitle(QString("Tasks — %1 open").arg(arr.size()));
+        dlg.resize(600, 420);
+        auto *lay = new QVBoxLayout(&dlg);
+        auto *hint = new QLabel("Every \"- [ ] text\" line in a note lands here. Tick one to close it.", &dlg);
+        hint->setWordWrap(true);
+        lay->addWidget(hint);
+        auto *list = new QListWidget(&dlg);
+        list->setAlternatingRowColors(true);
+        for (const QJsonValue &v : arr) {
+            const QJsonObject t = v.toObject();
+            auto *it = new QListWidgetItem(t.value("text").toString(), list);
+            it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+            it->setCheckState(t.value("done").toBool() ? Qt::Checked : Qt::Unchecked);
+            it->setData(Qt::UserRole, t.value("id").toInt());
+        }
+        lay->addWidget(list, 1);
+        QObject::connect(list, &QListWidget::itemChanged, list, [this](QListWidgetItem *it) {
+            const int id = it->data(Qt::UserRole).toInt();
+            const QString verb = it->checkState() == Qt::Checked ? "done" : "open";
+            run(QString("daylapse-index todo %1 %2").arg(verb).arg(id), 4000);
+            fetchMeta(viewDay_, true);
+        });
+        auto *box = new QDialogButtonBox(QDialogButtonBox::Close, &dlg);
+        QObject::connect(box, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        lay->addWidget(box);
+        dlg.exec();
+        fetchMeta(viewDay_, true);
     }
 
     static qint64 frameEpoch(const QString &path)
@@ -1231,34 +1464,10 @@ private:
         }
     }
 
-    void refreshVideos()
+    // The day selector: which days have frames, newest first. Rebuilt on a
+    // content signature, because an entry count froze the labels once.
+    void refreshDays()
     {
-        // Rebuild on a content signature. Comparing entry counts froze the labels:
-        // today's frame directory stays at one entry while gaining a frame every
-        // minute, so the day selector kept saying "1 frame" all afternoon.
-        QDir dir(videosDir());
-        const auto files = dir.entryInfoList({"daylapse-*.mp4"}, QDir::Files, QDir::Time);
-        QString videoSig;
-        for (const auto &fi : files)
-            videoSig += fi.fileName() + ':' + QString::number(fi.size()) + ':'
-                        + QString::number(fi.lastModified().toSecsSinceEpoch()) + ';';
-        if (videoSig != videoSig_) {
-            videoSig_ = videoSig;
-            const QString keepPath = videosCombo_->currentData().toString();
-            videosCombo_->clear();
-            for (const auto &fi : files) {
-                const QString day = fi.completeBaseName().mid(QString("daylapse-").size());
-                videosCombo_->addItem(QString("%1 · %2 MB · %3")
-                                          .arg(day,
-                                               QString::number(fi.size() / 1048576.0, 'f', 1),
-                                               fi.lastModified().toString("HH:mm")),
-                                      fi.absoluteFilePath());
-            }
-            int idx = videosCombo_->findData(keepPath);
-            if (idx >= 0) videosCombo_->setCurrentIndex(idx);
-        }
-
-        // days that have frames, newest first
         QDir fdir(framesDir());
         const auto days = fdir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
         QVector<int> counts(days.size());
@@ -1268,19 +1477,19 @@ private:
                             .entryList({"*.jpg"}, QDir::Files).size();
             daySig += days.at(i) + ':' + QString::number(counts.at(i)) + ';';
         }
-        if (daySig != daySig_) {
-            daySig_ = daySig;
-            const QString keep = dayCombo_->currentData().toString();
-            QSignalBlocker block(dayCombo_);   // rebuilding must not be read as "user picked a day"
-            dayCombo_->clear();
-            for (int i = days.size() - 1; i >= 0; --i) {
-                const int n = counts.at(i);
-                dayCombo_->addItem(QString("%1 (%2)").arg(days.at(i)).arg(n), days.at(i));
-            }
-            const int idx = dayCombo_->findData(keep);
-            if (idx >= 0)
-                dayCombo_->setCurrentIndex(idx);
+        if (daySig == daySig_)
+            return;
+        daySig_ = daySig;
+        const QString keep = dayCombo_->currentData().toString();
+        QSignalBlocker block(dayCombo_);   // rebuilding must not be read as "user picked a day"
+        dayCombo_->clear();
+        for (int i = days.size() - 1; i >= 0; --i) {
+            const int n = counts.at(i);
+            dayCombo_->addItem(QString("%1 (%2)").arg(days.at(i)).arg(n), days.at(i));
         }
+        const int idx = dayCombo_->findData(keep.isEmpty() ? viewDay_ : keep);
+        if (idx >= 0)
+            dayCombo_->setCurrentIndex(idx);
     }
 
     QLabel *stateLabel_ = nullptr;
@@ -1292,9 +1501,7 @@ private:
     QPushButton *startBtn_ = nullptr;
     QPushButton *pauseBtn_ = nullptr;
     QPushButton *stopBtn_ = nullptr;
-    QPushButton *buildBtn_ = nullptr;
     QListWidget *framesList_ = nullptr;
-    QComboBox *videosCombo_ = nullptr;
     QComboBox *dayCombo_ = nullptr;
     QLineEdit *searchEdit_ = nullptr;
     QPushButton *searchBtn_ = nullptr;
@@ -1304,6 +1511,20 @@ private:
     QString searchQuery_;
     bool searchMode_ = false;
     int searchHits_ = 0;
+    QPlainTextEdit *noteEdit_ = nullptr;
+    QLabel *noteTitle_ = nullptr;
+    QPushButton *filterAll_ = nullptr;
+    QPushButton *filterNotes_ = nullptr;
+    QPushButton *tasksBtn_ = nullptr;
+    QHash<QString, QStringList> frameMeta_;   // path -> label, url, note, changed
+    QString dayNote_;
+    QString metaDay_;                         // which day frameMeta_ describes
+    QString notePath_;                        // frame the editor is bound to
+    bool noteDirty_ = false;
+    bool loadingNote_ = false;
+    QTimer *noteSave_ = nullptr;
+    int filterMode_ = 0;                      // 0 = all frames, 1 = annotated only
+    int openTasks_ = 0;
     FramePreview *preview_ = nullptr;
     DayTimeline *timeline_ = nullptr;
     QString videoSig_;
@@ -1315,9 +1536,8 @@ private:
     QAction *actStart_ = nullptr;
     QAction *actPause_ = nullptr;
     QAction *actStop_ = nullptr;
-    QAction *actBuild_ = nullptr;
     QAction *actFrames_ = nullptr;
-    QAction *actVideos_ = nullptr;
+    QAction *actTasks_ = nullptr;
     QAction *actShow_ = nullptr;
     QAction *actQuit_ = nullptr;
     QTimer *timer_ = nullptr;
@@ -1337,12 +1557,20 @@ int main(int argc, char **argv)
     // silently because a tray copy already exists.
     const bool headless = argc > 1 && QString::fromUtf8(argv[1]).startsWith("--action=");
     QString searchText;
+    bool searchGiven = false;
+    bool wantTasks = false;
     for (int i = 1; i < argc; ++i) {
         const QString a = QString::fromUtf8(argv[i]);
-        if (a.startsWith("--search="))
+        if (a == "--tasks") {
+            wantTasks = true;
+        } else if (a.startsWith("--search=")) {
+            searchGiven = true;
             searchText = a.mid(QString("--search=").size());
-        else if (a == "--search" && i + 1 < argc)
-            searchText = QString::fromUtf8(argv[++i]);
+        } else if (a == "--search") {
+            searchGiven = true;
+            if (i + 1 < argc && !QString::fromUtf8(argv[i + 1]).startsWith("--"))
+                searchText = QString::fromUtf8(argv[++i]);
+        }
     }
     const bool dbg = qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG");
     auto trace = [dbg](const char *m) { if (dbg) fprintf(stderr, "daylapse-gui: %s\n", m); };
@@ -1353,7 +1581,13 @@ int main(int argc, char **argv)
         trace("connect attempted");
         if (probe.waitForConnected(300)) {
             const bool askHide = argc > 1 && QString::fromUtf8(argv[1]) == "--hidden";
-            if (!searchText.isEmpty()) {
+            if (wantTasks) {
+                trace("sending tasks");
+                probe.write("tasks");
+            } else if (searchGiven && searchText.isEmpty()) {
+                trace("sending clear");
+                probe.write("clear");
+            } else if (!searchText.isEmpty()) {
                 trace("sending search");
                 probe.write(QString("search\t" + searchText).toUtf8());
             } else {
@@ -1386,6 +1620,8 @@ int main(int argc, char **argv)
 
     if (!searchText.isEmpty())
         w.searchFor(searchText);
+    else if (wantTasks)
+        w.openTasks();
     else if (argc > 1 && QString(argv[1]) == "--hidden")
         w.hide();
     else
