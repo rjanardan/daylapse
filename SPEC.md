@@ -324,6 +324,29 @@ tasks. `meta --day D --json` is the panel's data source for a day: per-frame
 
 ---
 
+### 7.1 `bundle` — a page from a set of frames
+
+`daylapse-index bundle --title T --frames p1,p2,… [--day D] [--out DIR] [--link-style
+wiki|markdown] [--copy-mode downscaled|original] [--max-width 1280] [--quality 70]
+[--stamp "YYYY-MM-DD HHMM"]`
+
+Writes `<stamp> <title>.md` and copies each frame into `attachments/`, named
+`<slug>-NN-HHMM.jpg` so the page order survives in the file names. Defaults: downscaled
+copies (measured 288 kB → 112 kB per frame, −61 %), Obsidian wikilinks, and the stamp being
+the moment of export.
+
+- **The page is a source note**: frontmatter (`date`, `time`, `title`, `frames`, `span`,
+  `status: draft`, `source`), one recall prompt line, then per frame a heading
+  `## N · HH:MM · <label or window title>`, the image link, and an empty `- ` line.
+- **Captions come from the index**, truncated at 60 characters: the frame's label if it has
+  one, else its window title. The caption is a cue; the empty line is the reader's own
+  sentence, which is the part that does the learning.
+- **Month folders are handled by rule**: if the configured folder is not itself named
+  `YYYY-MM`, the note lands in `<out>/YYYY-MM/` with `attachments/` beneath it, so a vault
+  root such as `04 Notes` works unchanged from month to month.
+- **`,--link-style markdown`** emits `![](attachments/x.jpg)` for readers outside Obsidian;
+  the default `wiki` emits `![[x.jpg]]`, which resolves by file name inside a vault.
+
 ## 8. Component: the panel (`gui/daylapse-gui.cpp`)
 
 One `main()` file, no headers, no moc: a handful of classes in an anonymous namespace,
@@ -542,6 +565,13 @@ Hand-derived offsets drifted by 2 px every time the splitter handle changed widt
 
 ### 8.4 Frames pane
 
+Selection is **extended**: a click picks a frame, `Shift`+`Up/Down` (or a click further
+down) extends the run, `Ctrl`+click toggles single rows, `Ctrl+A` takes the visible day.
+Plain arrows still walk the day one frame at a time, which is what they did before sets
+existed. Three or more selected is still a legal state; the pane header reads
+`Frames today — N selected` instead of the day count so the number of frames in the set is
+never guessed.
+
 One row per frame: `HH:MM` plus what the screen was about. **A run of the same title is
 written once, at the frame where it starts**; the rows beneath keep only their time, so
 a change of window is the only thing that draws the eye. `✎` marks a row with a note;
@@ -594,6 +624,22 @@ While playing, the current row is centred in the list (`PositionAtCenter`, not
 rather than as a film), and the ribbon scrolls to keep the playhead inside its viewport.
 
 Double-click opens the original file with the desktop handler.
+
+**A set of frames, turned into a page.** With two or more frames selected the pane grows
+two rows: an **ordered filmstrip** of the selection under the image, and a title field with
+`Suggest (beta)` and `Create note`.
+
+- The filmstrip is the ordering surface, not a grid. Cells are numbered, the current one is
+  outlined, dragging a cell moves it, `Alt+Left/Right` moves the current cell, `Delete` (or
+  right-click) removes a frame from the set, and clicking a cell previews that frame. A grid
+  of nine was designed first and rejected: it shrinks the frame below legibility, and
+  reordering inside a scrolling grid moves the drag targets under the pointer.
+- `Suggest (beta)` asks the collage's four-step selection for a spread of six frames and
+  selects them. When a day is too uniform for that selection to find distinct frames — a
+  day of one static window — it falls back to even spacing, so the button always proposes
+  something. The set is then edited by hand.
+- `Create note` calls `daylapse-index bundle` with the set in strip order and reports the
+  written path in the status bar. The panel never writes markdown itself.
 
 ### 8.6 Ribbon and planner
 
@@ -680,6 +726,11 @@ These are the rules a user of this program has learned. Keep them.
 10. **Everything that shows a frame follows the frame list.** Preview, caption and
     playhead are reactions to the list's current row, so playback cannot drift away from
     what is on screen.
+11. **A set is ordered, and the page uses the order shown.** The filmstrip is the only
+    ordering authority; the exporter never re-sorts. Dragging, `Alt+Left/Right` and the
+    numbering are three views of one list.
+12. **The panel writes no documents.** Note pages are written by `daylapse-index bundle`,
+    so the same page can be produced from a shell and the panel stays a front-end.
 
 ---
 
@@ -706,6 +757,10 @@ A second launch connects, sends its request, and exits 0.
 | `speed\tFPS` | playback speed in frames per second |
 | `speed-index\tI` | pick the I-th speed from the combo — `setCurrentIndex`, so it travels the same signal a user's pick does |
 | `play\t±1` / `pause` | start playback forwards (`1`) or backwards (`-1`), or stop |
+| `frames-select\tHH:MM,…` | select the frames whose row starts with those times |
+| `note-title\tTEXT` / `note-create` | fill the set title, then write the page |
+| `film-move\t±N` / `film-state` | move the current filmstrip cell; dump the order under `DAYLAPSE_GUI_DEBUG` |
+| `notes-dir\tPATH` | set `notes_dir` in the config file |
 | `ribbon-click\tHH:MM` / `ribbon-dclick\tHH:MM` | **debug only** (`DAYLAPSE_GUI_DEBUG=1`): post the QMouseEvent a click would deliver |
 | `preview-drag\tdx,dy` | **debug only**: post press/move/release to the preview |
 

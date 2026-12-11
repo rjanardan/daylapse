@@ -85,6 +85,49 @@ QString dataDir()
 // systemctl from a shell shows up as a plain gap.
 QString eventsLog() { return dataDir() + "/events.log"; }
 
+// The folder the icon opens is the archive root: frames, collages and notes are
+// all one level below it, and that is the place a person means by "the folder".
+QString mediaRoot()
+{
+    return QFileInfo(framesDir()).dir().path();
+}
+
+// Markdown pages and their image copies. Configurable because a vault user wants
+// them inside the vault while everyone else wants them next to the screens.
+QString notesDir()
+{
+    const QString configured = configValue("notes_dir", QString());
+    if (!configured.isEmpty())
+        return QDir::cleanPath(configured);
+    return mediaRoot() + "/notes";
+}
+
+void setConfigValue(const QString &key, const QString &value)
+{
+    QDir().mkpath(QFileInfo(configFile()).dir().path());
+    QStringList lines;
+    {
+        QFile in(configFile());
+        if (in.open(QIODevice::ReadOnly | QIODevice::Text))
+            lines = QString::fromUtf8(in.readAll()).split('\n');
+    }
+    bool replaced = false;
+    for (QString &line : lines) {
+        if (line.startsWith(key + "=")) {
+            line = key + "=" + value;
+            replaced = true;
+        }
+    }
+    if (!replaced)
+        lines.insert(lines.size() - (lines.last().isEmpty() ? 1 : 0), key + "=" + value);
+    QFile out(configFile() + ".tmp");
+    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        out.write(lines.join('\n').toUtf8());
+        out.close();
+        QFile::rename(configFile() + ".tmp", configFile());
+    }
+}
+
 // Collages live beside the frames, one PNG per day.
 QString collagesDir()
 {
@@ -1243,6 +1286,215 @@ private:
 
 } // namespace
 
+
+// ---- the selected set, in page order -------------------------------------
+// A grid of the selection was the first design and it was wrong: nine cells turn a
+// readable frame into a thumbnail, and reordering inside a scrolling grid moves the
+// drag targets under the pointer. One row of cells keeps the preview at full size,
+// keeps the order linear, and gives the keyboard a place to work.
+class FilmStrip : public QWidget
+{
+public:
+    std::function<void(const QString &)> onPick;    // a cell was clicked
+    std::function<void()> onReorder;
+    std::function<void(const QString &)> onRemove;
+
+    explicit FilmStrip(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setFixedHeight(kHeight + 2);
+        setFocusPolicy(Qt::StrongFocus);
+        setCursor(Qt::PointingHandCursor);
+        setToolTip("Drag to reorder. Alt+Left/Right moves the current frame. Delete removes it.");
+    }
+
+    void setPaths(const QStringList &paths)
+    {
+        if (paths == paths_) {
+            update();
+            return;
+        }
+        paths_ = paths;
+        thumbs_.clear();
+        // qBound asserts when the range is empty (max < min), so an empty set is
+        // handled before it: deselecting everything must not take the panel down.
+        cur_ = paths_.isEmpty() ? 0 : qBound(0, cur_, int(paths_.size()) - 1);
+        scroll_ = 0;
+        update();
+    }
+    QStringList paths() const { return paths_; }
+    int current() const { return cur_; }
+    void setCurrent(int i)
+    {
+        if (paths_.isEmpty())
+            return;
+        cur_ = qBound(0, i, int(paths_.size()) - 1);
+        ensureVisible();
+        update();
+    }
+
+    void moveCurrent(int delta)
+    {
+        const int to = cur_ + delta;
+        if (cur_ < 0 || to < 0 || to >= paths_.size())
+            return;
+        paths_.move(cur_, to);
+        cur_ = to;
+        ensureVisible();
+        update();
+        if (onReorder)
+            onReorder();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QColor edge = palette().color(QPalette::Mid);
+        const QColor accent = palette().color(QPalette::Highlight);
+        for (int i = 0; i < paths_.size(); ++i) {
+            const int x = i * kCell - scroll_;
+            if (x + kCell < 0 || x > width())
+                continue;
+            const QRect cell(x + 2, 2, kCell - 6, kHeight - 2);
+            const QPixmap &pm = thumb(paths_.at(i));
+            p.setPen(Qt::NoPen);
+            p.setBrush(palette().color(QPalette::Base));
+            p.drawRoundedRect(cell, 4, 4);
+            if (!pm.isNull()) {
+                const QRect inner = cell.adjusted(3, 3, -3, -16);
+                QPixmap scaled = pm.scaled(inner.size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                p.drawPixmap(inner.center().x() - scaled.width() / 2,
+                             inner.center().y() - scaled.height() / 2, scaled);
+            }
+            p.setPen(QPen(i == cur_ ? accent : edge, i == cur_ ? 2 : 1));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(cell, 4, 4);
+            p.setPen(palette().color(QPalette::Text));
+            QFont f = font();
+            f.setPointSizeF(f.pointSizeF() * 0.85);
+            p.setFont(f);
+            p.drawText(cell.adjusted(4, 0, -4, -2), Qt::AlignLeft | Qt::AlignBottom, QString::number(i + 1));
+        }
+    }
+
+    void mousePressEvent(QMouseEvent *e) override
+    {
+        pressIdx_ = indexAt(e->pos());
+        pressPos_ = e->pos();
+        dragging_ = false;
+        if (pressIdx_ >= 0) {
+            cur_ = pressIdx_;
+            update();
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent *e) override
+    {
+        if (pressIdx_ < 0 || !(e->buttons() & Qt::LeftButton))
+            return;
+        if (!dragging_ && (e->pos() - pressPos_).manhattanLength() < 8)
+            return;
+        dragging_ = true;
+        const int to = qBound(0, indexAt(e->pos()), paths_.size() - 1);
+        if (to != pressIdx_) {
+            paths_.move(pressIdx_, to);
+            cur_ = pressIdx_ = to;
+            update();
+        }
+    }
+
+    void mouseReleaseEvent(QMouseEvent *e) override
+    {
+        if (dragging_) {
+            dragging_ = false;
+            if (onReorder)
+                onReorder();
+        } else if (pressIdx_ >= 0) {
+            if (e->button() == Qt::RightButton) {
+                if (onRemove)
+                    onRemove(paths_.at(pressIdx_));
+            } else if (onPick) {
+                onPick(paths_.at(pressIdx_));
+            }
+        }
+        pressIdx_ = -1;
+    }
+
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if ((e->modifiers() & Qt::AltModifier) && e->key() == Qt::Key_Left) {
+            moveCurrent(-1);
+            return;
+        }
+        if ((e->modifiers() & Qt::AltModifier) && e->key() == Qt::Key_Right) {
+            moveCurrent(1);
+            return;
+        }
+        if (e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace) {
+            if (cur_ >= 0 && cur_ < paths_.size() && onRemove)
+                onRemove(paths_.at(cur_));
+            return;
+        }
+        if (e->key() == Qt::Key_Left || e->key() == Qt::Key_Right) {
+            setCurrent(cur_ + (e->key() == Qt::Key_Left ? -1 : 1));
+            if (onPick && cur_ >= 0)
+                onPick(paths_.at(cur_));
+            return;
+        }
+        QWidget::keyPressEvent(e);
+    }
+
+    void wheelEvent(QWheelEvent *e) override
+    {
+        const int content = paths_.size() * kCell;
+        const int maxScroll = qMax(0, content - width());
+        if (maxScroll == 0)
+            return;
+        scroll_ = qBound(0, scroll_ - e->angleDelta().y() / 2, maxScroll);
+        update();
+    }
+
+private:
+    static constexpr int kCell = 104;
+    static constexpr int kHeight = 78;
+
+    int indexAt(const QPoint &pt) const
+    {
+        const int i = (pt.x() + scroll_) / kCell;
+        return (i >= 0 && i < paths_.size()) ? i : -1;
+    }
+
+    void ensureVisible()
+    {
+        if (cur_ < 0)
+            return;
+        const int x = cur_ * kCell;
+        if (x < scroll_)
+            scroll_ = x;
+        else if (x + kCell > scroll_ + width())
+            scroll_ = x + kCell - width();
+        scroll_ = qMax(0, scroll_);
+    }
+
+    const QPixmap &thumb(const QString &path)
+    {
+        auto it = thumbs_.find(path);
+        if (it != thumbs_.end())
+            return it.value();
+        QPixmap pm(path);
+        return thumbs_.insert(path, pm).value();
+    }
+
+    QStringList paths_;
+    QHash<QString, QPixmap> thumbs_;
+    int cur_ = 0;
+    int scroll_ = 0;
+    int pressIdx_ = -1;
+    bool dragging_ = false;
+    QPoint pressPos_;
+};
+
 class MainWindow : public QMainWindow
 {
 public:
@@ -1352,10 +1604,10 @@ public:
         auto *leftLay = new QHBoxLayout(searchLeft_);
         leftLay->setContentsMargins(0, 0, 10, 0);
         leftLay->setSpacing(6);
-        auto *framesCap = new QLabel("Frames", this);
+        auto *framesCap = new QLabel("Folder", this);
         leftLay->addWidget(framesCap, 0, Qt::AlignVCenter);
         folderBtn_ = new QPushButton(QIcon::fromTheme("folder-open"), QString(), this);
-        folderBtn_->setToolTip(framesDir());
+        folderBtn_->setToolTip("Open " + mediaRoot() + " (frames, collages, notes)");
         folderBtn_->setFlat(true);
         folderBtn_->setFixedWidth(26);
         folderBtn_->setFixedHeight(24);
@@ -1434,6 +1686,9 @@ public:
         framesList_->setWordWrap(true);        // search results carry a second line
         // Without this the pane widens to fit the longest row, and toggling
         // All / Notes made the column jump under the pointer.
+        // Extended: Shift+Up/Down extends a run, Ctrl toggles single rows. Arrow
+        // walking of the day is unchanged for a plain up/down.
+        framesList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
         framesList_->setResizeMode(QListView::Fixed);
         framesList_->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
         framesList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -1516,6 +1771,60 @@ public:
         zoomInBtn->setFixedWidth(26);
         previewLay->addLayout(previewHead);
         previewLay->addWidget(preview_, 1);
+
+        // The selected set, in the order the page will use. Hidden while a single
+        // frame is being read, so the pane looks exactly as it did before.
+        film_ = new FilmStrip(this);
+        film_->setVisible(false);
+        previewLay->addWidget(film_);
+        film_->onPick = [this](const QString &path) {
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (it->data(Qt::UserRole).toString() == path) {
+                    framesList_->setCurrentRow(i);
+                    break;
+                }
+            }
+        };
+        film_->onRemove = [this](const QString &path) {
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (it->data(Qt::UserRole).toString() == path) {
+                    it->setSelected(false);
+                    break;
+                }
+            }
+            updateSelectionUi();
+        };
+
+        noteRow_ = new QWidget(this);
+        auto *noteLay = new QHBoxLayout(noteRow_);
+        noteLay->setContentsMargins(0, 0, 0, 0);
+        noteLay->setSpacing(4);
+        noteTitle_ = new QLineEdit(noteRow_);
+        noteTitle_->setPlaceholderText("Title for this set of frames");
+        noteTitle_->setFixedHeight(24);
+        suggestBtn_ = new QPushButton("Suggest (beta)", noteRow_);
+        suggestBtn_->setFixedHeight(24);
+        suggestBtn_->setStyleSheet(cueStyle());
+        suggestBtn_->setToolTip("Pick a spread of frames from this day using the collage's "
+                                "selection, then edit the set by hand");
+        createNoteBtn_ = new QPushButton("Create note", noteRow_);
+        createNoteBtn_->setFixedHeight(24);
+        createNoteBtn_->setStyleSheet(cueStyle());
+        createNoteBtn_->setEnabled(false);
+        createNoteBtn_->setToolTip("Write a markdown page with these frames and their copies");
+        noteLay->addWidget(noteTitle_, 1);
+        noteLay->addWidget(suggestBtn_, 0);
+        noteLay->addWidget(createNoteBtn_, 0);
+        noteRow_->setVisible(false);
+        previewLay->addWidget(noteRow_);
+
+        connect(noteTitle_, &QLineEdit::textChanged, this, [this](const QString &t) {
+            createNoteBtn_->setEnabled(!t.trimmed().isEmpty() && film_->paths().size() >= 2);
+        });
+        connect(createNoteBtn_, &QPushButton::clicked, this, [this] { createNote(); });
+        connect(suggestBtn_, &QPushButton::clicked, this, [this] { suggestFrames(); });
 
         connect(prevBtn_, &QPushButton::clicked, this, [this] { stepFrame(-1); });
         connect(nextBtn_, &QPushButton::clicked, this, [this] { stepFrame(1); });
@@ -1659,7 +1968,8 @@ public:
         actPause_ = menu->addAction(QIcon::fromTheme("media-playback-pause"), "Pause capture");
         actStop_ = menu->addAction(QIcon::fromTheme("media-playback-stop"), "Stop capture");
         menu->addSeparator();
-        actFrames_ = menu->addAction(QIcon::fromTheme("folder-open"), "Open frames folder");
+        actFrames_ = menu->addAction(QIcon::fromTheme("folder-open"), "Open archive folder");
+        actNotesDir_ = menu->addAction("Notes folder…");
         actTasks_ = menu->addAction(QIcon::fromTheme("view-task"), "Tasks");
         menu->addSeparator();
         actShow_ = menu->addAction("Show window");
@@ -1707,6 +2017,34 @@ public:
                     }
                     else if (cmd.startsWith("label\t")) {
                         renameCurrent(cmd.mid(QString("label\t").size()));
+                    }
+                    else if (cmd.startsWith("frames-select\t")) {
+                        const QStringList times = cmd.mid(14).split(",", Qt::SkipEmptyParts);
+                        framesList_->clearSelection();
+                        for (int i = 0; i < framesList_->count(); ++i) {
+                            auto *it = framesList_->item(i);
+                            const QString text = it->text().trimmed();
+                            for (const QString &t : times)
+                                if (text.startsWith(t.trimmed()))
+                                    it->setSelected(true);
+                        }
+                        updateSelectionUi();
+                    }
+                    else if (cmd.startsWith("note-title\t")) {
+                        noteTitle_->setText(cmd.mid(11));
+                        updateSelectionUi();
+                    }
+                    else if (cmd == "note-create") createNote();
+                    else if (cmd.startsWith("film-move\t")) film_->moveCurrent(cmd.mid(10).toInt());
+                    else if (cmd == "film-state") {
+                        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                            for (int i = 0; i < film_->paths().size(); ++i)
+                                fprintf(stderr, "film %d: %s\n", i + 1,
+                                        qPrintable(film_->paths().at(i)));
+                    }
+                    else if (cmd.startsWith("notes-dir\t")) {
+                        setConfigValue("notes_dir", cmd.mid(10));
+                        statusBar()->showMessage("notes folder: " + notesDir(), 6000);
                     }
                     else if (cmd == "label-edit") {
                         if (auto *it = framesList_->currentItem())
@@ -1761,7 +2099,15 @@ public:
         connect(actStart_, &QAction::triggered, this, [this] { resumeOrStart(); });
         connect(actPause_, &QAction::triggered, this, [this] { pause(); });
         connect(actStop_, &QAction::triggered, this, [this] { stop(); });
-        connect(actFrames_, &QAction::triggered, this, [this] { openPath(framesDir()); });
+        connect(actFrames_, &QAction::triggered, this, [this] { openPath(mediaRoot()); });
+        connect(actNotesDir_, &QAction::triggered, this, [this] {
+            const QString dir = QFileDialog::getExistingDirectory(
+                this, "Where should notes and their images go?", notesDir());
+            if (!dir.isEmpty()) {
+                setConfigValue("notes_dir", dir);
+                statusBar()->showMessage("notes folder: " + notesDir(), 6000);
+            }
+        });
         connect(actTasks_, &QAction::triggered, this, [this] { showTasks(); });
         connect(tasksBtn_, &QPushButton::clicked, this, [this] { showTasks(); });
         connect(collageBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Collages); });
@@ -1792,8 +2138,9 @@ public:
                 refreshCollages();
             }
         });
+        connect(framesList_, &QListWidget::itemSelectionChanged, this, [this] { updateSelectionUi(); });
         connect(framesBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Frames); });
-        connect(folderBtn_, &QPushButton::clicked, this, [this] { openPath(framesDir()); });
+        connect(folderBtn_, &QPushButton::clicked, this, [this] { openPath(mediaRoot()); });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
@@ -2624,11 +2971,15 @@ private:
                 ++shown;
         // The title has to stay short when filtered: the pane is a fixed width and
         // a suffix on the long form was simply clipped.
-        framesTitle_->setText(
+        titleStem_ = filterMode_ == 1 ? QString("Edited")
+                                     : (day == todayString() ? QString("Frames today")
+                                                             : QString("Frames"));
+        framesTitleBase_ =
             filterMode_ == 1
                 ? QString("Edited — %1 (%2 of %3)").arg(day).arg(shown).arg(files.size())
                 : (day == todayString() ? QString("Frames today — %1 (%2)").arg(day).arg(files.size())
-                                        : QString("Frames — %1 (%2)").arg(day).arg(files.size())));
+                                        : QString("Frames — %1 (%2)").arg(day).arg(files.size()));
+        applyFramesTitle();
 
         const QString keep = currentFramePath();
         if (!force && framesList_->count() == shown && shown > 0) {
@@ -2708,6 +3059,140 @@ private:
     {
         auto *it = framesList_->currentItem();
         return it ? it->data(Qt::UserRole).toString() : QString();
+    }
+
+
+    // ---- selected set → markdown page --------------------------------------
+    QStringList selectedPaths() const
+    {
+        QStringList out;
+        if (!framesList_)
+            return out;
+        for (int i = 0; i < framesList_->count(); ++i) {
+            auto *it = framesList_->item(i);
+            if (it->isSelected() && !it->data(Qt::UserRole).toString().isEmpty())
+                out << it->data(Qt::UserRole).toString();
+        }
+        return out;
+    }
+
+    void updateSelectionUi()
+    {
+        if (!film_ || !noteRow_)
+            return;
+        const QStringList picked = selectedPaths();
+        // A set larger than its display order would be misleading, so the strip keeps
+        // any order the person has set and only rebuilds when the membership changes.
+        QStringList ordered;
+        for (const QString &p : film_->paths())
+            if (picked.contains(p))
+                ordered << p;
+        for (const QString &p : picked)
+            if (!ordered.contains(p))
+                ordered << p;
+        film_->setPaths(ordered);
+
+        const bool plural = ordered.size() >= 2;
+        film_->setVisible(plural);
+        noteRow_->setVisible(plural);
+        createNoteBtn_->setEnabled(plural && !noteTitle_->text().trimmed().isEmpty());
+
+        if (plural) {
+            applyFramesTitle();
+            if (noteTitle_->text().trimmed().isEmpty()) {
+                const QString day = dayCombo_ ? dayCombo_->currentData().toString() : QString();
+                noteTitle_->setPlaceholderText(QString("Title for these %1 frames").arg(ordered.size()));
+                Q_UNUSED(day);
+            }
+        } else {
+            film_->setPaths({});
+            applyFramesTitle();
+        }
+    }
+
+    // One place decides what the pane header says, so a meta refresh cannot wipe the
+    // selection count and a selection cannot invent a title the pane never had.
+    void applyFramesTitle()
+    {
+        if (!framesTitle_)
+            return;
+        const int n = film_ ? film_->paths().size() : 0;
+        if (n >= 2)
+            framesTitle_->setText(QString("%1 — %2 selected").arg(titleStem_).arg(n));
+        else
+            framesTitle_->setText(framesTitleBase_.isEmpty() ? QString("Frames today")
+                                                             : framesTitleBase_);
+    }
+
+    void createNote()
+    {
+        const QStringList picked = film_->paths();
+        const QString title = noteTitle_->text().trimmed();
+        if (picked.size() < 2 || title.isEmpty())
+            return;
+        const QString day = dayCombo_ ? dayCombo_->currentData().toString() : QString();
+        QStringList args{"bundle", "--title", title, "--frames", picked.join(","),
+                         "--out", notesDir(), "--link-style",
+                         configValue("note_link_style", "wiki"), "--copy-mode",
+                         configValue("note_copy_mode", "downscaled")};
+        if (!day.isEmpty()) {
+            args << "--day" << day;
+        }
+        QProcess proc;
+        proc.start("daylapse-index", args);
+        if (!proc.waitForFinished(30000)) {
+            statusBar()->showMessage("create note: the indexer did not answer", 6000);
+            return;
+        }
+        const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        if (proc.exitCode() == 0 && !out.isEmpty()) {
+            statusBar()->showMessage("note written: " + out, 12000);
+            logEvent("note " + QFileInfo(out).fileName());
+        } else {
+            statusBar()->showMessage(QString("create note failed: %1")
+                                         .arg(QString::fromUtf8(proc.readAllStandardError())
+                                                  .trimmed()),
+                                     8000);
+        }
+    }
+
+    void suggestFrames()
+    {
+        const QString day = dayCombo_ ? dayCombo_->currentData().toString() : QString();
+        if (day.isEmpty())
+            return;
+        QProcess proc;
+        proc.start("daylapse-index", {"collage", "--day", day, "--cells", "6", "--json"});
+        if (!proc.waitForFinished(20000) || proc.exitCode() != 0) {
+            statusBar()->showMessage("suggest: the indexer did not answer", 5000);
+            return;
+        }
+        const QJsonArray picks = QJsonDocument::fromJson(proc.readAllStandardOutput())
+                                     .object().value("picks").toArray();
+        QStringList paths;
+        for (const QJsonValue &v : picks)
+            paths << v.toObject().value("path").toString();
+        // A day of near-identical screens gives the collage selection nothing to
+        // separate; fall back to even spacing so the button always proposes a set.
+        if (paths.size() < 2) {
+            const int rows = framesList_->count();
+            const int want = qMin(6, rows);
+            for (int i = 0; i < want; ++i) {
+                const int row = rows <= 1 ? 0 : qRound(i * (rows - 1) / double(want - 1));
+                auto *it = framesList_->item(row);
+                if (it)
+                    paths << it->data(Qt::UserRole).toString();
+            }
+        }
+        framesList_->clearSelection();
+        for (int i = 0; i < framesList_->count(); ++i) {
+            auto *it = framesList_->item(i);
+            if (paths.contains(it->data(Qt::UserRole).toString()))
+                it->setSelected(true);
+        }
+        updateSelectionUi();
+        statusBar()->showMessage(QString("suggest: %1 frames proposed — edit the set as you like")
+                                     .arg(paths.size()), 8000);
     }
 
     // ---- playback -------------------------------------------------------------
@@ -3513,6 +3998,14 @@ private:
     QPushButton *collageBtn_ = nullptr;
     QPushButton *framesBtn_ = nullptr;
     QPushButton *folderBtn_ = nullptr;
+    FilmStrip *film_ = nullptr;
+    QWidget *noteRow_ = nullptr;
+    QLineEdit *noteTitle_ = nullptr;
+    QPushButton *suggestBtn_ = nullptr;
+    QPushButton *createNoteBtn_ = nullptr;
+    QAction *actNotesDir_ = nullptr;
+    QString titleStem_ = "Frames today";
+    QString framesTitleBase_;
     QSplitter *split_ = nullptr;
     QWidget *searchLeft_ = nullptr;
     bool applyingSplit_ = false;

@@ -112,6 +112,34 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## A set of frames, as a page
+
+Select two or more frames and the preview pane offers an ordered filmstrip plus a title
+field. Drag the cells (or `Alt`+`Left/Right`) to set the order, `Suggest (beta)` proposes a
+spread of six using the collage's selection, and `Create note` writes:
+
+```
+04 Notes/2026-12/2026-12-11 1939 Kafka rebalancing.md
+04 Notes/2026-12/attachments/kafka-rebalancing-01-1939.jpg
+```
+
+The page is a source note: frontmatter, one line asking what you expect to remember, then
+per frame a heading with its time and window title, the image, and an empty line for your
+own sentence. Images are downscaled copies (about 60 % smaller) so the folder can be
+dropped into a vault as it is; `--copy-mode original` keeps the full-size frame instead.
+
+From a shell, without the panel:
+
+```bash
+daylapse-index bundle --title "Kafka rebalancing" --day 2026-12-11 \
+  --frames f1.jpg,f2.jpg,f3.jpg --out "$HOME/Obsidian/Vault/04 Notes"
+```
+
+Links default to Obsidian's `![[file.jpg]]`; `--link-style markdown` writes
+`![](attachments/file.jpg)` for other editors. The folder is configurable as `notes_dir`
+in `~/.config/daylapse/config`, or from the panel's menu (`Notes folder…`). If the folder
+is not already a `YYYY-MM` directory, the note lands in `<folder>/YYYY-MM/`.
+
 ## Commands
 
 | Command | What it does |

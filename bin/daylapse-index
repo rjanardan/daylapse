@@ -1086,6 +1086,114 @@ def cmd_slot(args) -> int:
     return 0
 
 
+
+def cmd_bundle(args) -> int:
+    """Write one markdown page from an ordered set of frames.
+
+    The page is a source note: an image per selected frame, a heading carrying what
+    the index already knows about it, and an empty line for the reader's own words.
+    Images are copied beside the page (or downscaled first) so the note survives the
+    frames being rotated out, and so the folder can be dropped into a vault as-is.
+    """
+    frames = [f.strip() for f in (args.frames or "").split(",") if f.strip()]
+    if not frames:
+        print("no frames given", file=sys.stderr)
+        return 2
+    if not args.title.strip():
+        print("a title is needed: it names the file", file=sys.stderr)
+        return 2
+
+    day = args.day or datetime.fromtimestamp(os.path.getmtime(frames[0])).strftime("%Y-%m-%d")
+    stamp = args.stamp or datetime.now().strftime("%Y-%m-%d %H%M")
+    title = args.title.strip()
+    safe_title = re.sub(r'[\\/:*?"<>|]+', "-", title).strip(" .-")
+    out = os.path.expanduser(args.out or os.path.join(os.path.dirname(FRAMES_DEFAULT), "notes"))
+    # A vault keeps its notes in a folder per month. If the configured folder is the
+    # root of such a tree (04 Notes), the month is added; if it is already a month
+    # folder (2026-12), it is used as given.
+    if not re.fullmatch(r"\d{4}-\d{2}", os.path.basename(out.rstrip("/"))):
+        out = os.path.join(out, day[:7])
+    attach = os.path.join(out, "attachments")
+    os.makedirs(attach, exist_ok=True)
+
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:48] or "note"
+    page = os.path.join(out, f"{stamp} {safe_title}.md")
+
+    # What the index knows about each frame: a caption is a cue, the empty line is
+    # the reader's own sentence.
+    known = {}
+    try:
+        con = db(create=False)
+        for path in frames:
+            row = con.execute("select label, title, app from frames where path = ?",
+                              (path,)).fetchone()
+            if row:
+                known[path] = next((v for v in row if v), "")
+        con.close()
+    except sqlite3.Error:
+        pass
+
+    blocks, times = [], []
+    for i, path in enumerate(frames, 1):
+        if not os.path.exists(path):
+            print(f"missing frame: {path}", file=sys.stderr)
+            return 2
+        name = os.path.basename(path)
+        hhmm = name.split("-")[-1][:4] if "-" in name else ""
+        hhmm = f"{hhmm[:2]}:{hhmm[2:]}" if len(hhmm) == 4 else ""
+        times.append(hhmm)
+        dest_name = f"{slug}-{i:02d}-{hhmm.replace(':', '') or 'frame'}.jpg"
+        dest = os.path.join(attach, dest_name)
+        copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
+        link = f"![[{dest_name}]]" if args.link_style == "wiki" \
+            else f"![](attachments/{dest_name})"
+        caption = known.get(path) or ""
+        caption = " ".join(caption.split())
+        if len(caption) > 60:
+            caption = caption[:60].rsplit(" ", 1)[0] + "…"
+        caption = caption or "frame"
+        blocks.append(f"## {i} · {hhmm or '?'} · {caption}\n\n{link}\n\n- \n")
+
+    span = ""
+    filled = [t for t in times if t]
+    if filled:
+        span = filled[0] if filled[0] == filled[-1] else f"{filled[0]}–{filled[-1]}"
+
+    head = [
+        "---",
+        f"date: {day}",
+        f"time: \"{stamp.split(' ')[-1][:2]}:{stamp.split(' ')[-1][2:]}\"",
+        f'title: "{title}"',
+        f"frames: {len(frames)}",
+        f'span: "{span}"',
+        "status: draft",
+        "source: daylapse",
+        "---",
+        "",
+        f"> What I expect to remember from this session: ____",
+        "",
+        "",
+    ]
+    with open(page, "w") as fh:
+        fh.write("\n".join(head) + "\n".join(blocks))
+    print(page)
+    print(f"  {len(frames)} frames, {os.path.getsize(page)} byte page",
+          file=sys.stderr)
+    return 0
+
+
+def copy_frame(src, dst, mode, max_width, quality):
+    """Copy a frame, or a downscaled copy when magick is available."""
+    if mode == "original" or shutil.which("magick") is None:
+        shutil.copy2(src, dst)
+        return
+    rc = subprocess.run(
+        ["magick", src, "-resize", f"{max_width}x", "-quality", str(quality), dst],
+        capture_output=True, text=True)
+    if rc.returncode != 0 or not os.path.exists(dst):
+        shutil.copy2(src, dst)
+
+
 def cmd_export(args) -> int:
     """One markdown file per day: day note, notes on frames, open tasks."""
     con = db(create=os.path.exists(DB_PATH))
@@ -1626,6 +1734,19 @@ def main() -> int:
     pm = sub.add_parser("meta", help="one day's frames, titles and notes as JSON")
     pm.add_argument("--day")
     pm.set_defaults(func=cmd_meta)
+
+    pb = sub.add_parser("bundle",
+                        help="write one markdown page from an ordered set of frames")
+    pb.add_argument("--title", required=True)
+    pb.add_argument("--frames", required=True, help="comma-separated, in page order")
+    pb.add_argument("--day")
+    pb.add_argument("--out", help="where the page and attachments/ go")
+    pb.add_argument("--stamp", help="YYYY-MM-DD HHMM for the file name")
+    pb.add_argument("--link-style", choices=["wiki", "markdown"], default="wiki")
+    pb.add_argument("--copy-mode", choices=["downscaled", "original"], default="downscaled")
+    pb.add_argument("--max-width", type=int, default=1280)
+    pb.add_argument("--quality", type=int, default=70)
+    pb.set_defaults(func=cmd_bundle)
 
     plb = sub.add_parser("label", help="rename one frame's line in the panel")
     plb.add_argument("--frame")
