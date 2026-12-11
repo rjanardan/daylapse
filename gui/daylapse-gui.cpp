@@ -716,12 +716,23 @@ protected:
             p.setFont(tiny);
             p.setPen(QColor(text.red(), text.green(), text.blue(), 170));
             const int stepH = pxh_ >= 100 ? 2 : 4;
-            for (int h = 0; h < 24; h += stepH) {
+            // The first day gets a 00 at its start; every later day starts where the
+            // previous one ended, and that edge is already labelled 24.
+            for (int h = (i == 0 ? 0 : stepH); h < 24; h += stepH) {
                 const qint64 hx = dx + qint64(h) * pxh_;
                 p.drawLine(QPointF(hx, rulerY), QPointF(hx, rulerY + 4));
                 p.drawText(QRectF(hx + 2, rulerY + 3, qint64(pxh_) * stepH - 4, 12),
                            Qt::AlignLeft | Qt::AlignVCenter,
                            QString("%1").arg(h, 2, 10, QChar('0')));
+            }
+            // The day's own end, right-aligned, so the fitted view ends on a readable
+            // 24 rather than a clipped label for the next day's 00.
+            {
+                const qint64 hx = dx + 24LL * pxh_;
+                p.drawLine(QPointF(hx, rulerY), QPointF(hx, rulerY + 4));
+                const int tw = QFontMetrics(tiny).horizontalAdvance(QStringLiteral("24")) + 2;
+                p.drawText(QRectF(hx - tw - 2, rulerY + 3, tw, 12),
+                           Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("24"));
             }
 
             // day edge
@@ -1334,7 +1345,7 @@ public:
                 "QPushButton:focus { border-color: palette(highlight); }");
             ribbonBar->addWidget(b, 0);
         }
-        todayBtn->setToolTip("Centre today");
+        todayBtn->setToolTip("Today, 00:00 to 24:00 across the window");
         fitBtn->setToolTip("Fit one day into the width, or go back to 60 px per hour");
         outBtn->setToolTip("Zoom out (Ctrl+wheel over the ribbon)");
         inBtn->setToolTip("Zoom in");
@@ -1353,7 +1364,7 @@ public:
         ribbonScroll_->setWidget(ribbon_);
         outer->addWidget(ribbonScroll_);
 
-        connect(todayBtn, &QPushButton::clicked, this, [this] { centreOn(QDateTime::currentSecsSinceEpoch()); });
+        connect(todayBtn, &QPushButton::clicked, this, [this] { goToday(); });
         connect(fitBtn, &QPushButton::clicked, this, [this] { toggleFitDay(); });
         connect(outBtn, &QPushButton::clicked, this, [this] { zoomBy(-1); });
         connect(inBtn, &QPushButton::clicked, this, [this] { zoomBy(+1); });
@@ -2954,12 +2965,41 @@ private:
         statusBar()->showMessage(QString("%1 px per hour").arg(pxPerHour_), 2000);
     }
 
+    // Fit the viewed day's 24 hours to the viewport and put 00:00 on the left edge.
+    // The scroll value is set from a timer because the content width, and with it the
+    // scrollbar's range, only updates after the widget has been laid out again.
+    void fitDayToWindow()
+    {
+        fit_ = true;
+        pxPerHour_ = qMax(8, int(ribbonScroll_->viewport()->width() / 24));
+        applyRibbonZoom();
+        const qint64 start = viewMidnight();
+        QTimer::singleShot(0, this, [this, start] {
+            ribbonScroll_->horizontalScrollBar()->setValue(qMax(0, ribbon_->xFor(start)));
+            dayHeader_->setOffset(ribbonScroll_->horizontalScrollBar()->value());
+        });
+    }
+
+    void goToday()
+    {
+        viewDay_ = todayString();
+        searchMode_ = false;
+        timelineSig_.clear();
+        refreshTimeline();
+        fitDayToWindow();
+        statusBar()->showMessage(QString("today, %1 px per hour").arg(pxPerHour_), 3000);
+    }
+
     void toggleFitDay()
     {
-        fit_ = !fit_;
-        pxPerHour_ = fit_ ? qMax(8, int(ribbonScroll_->viewport()->width() / 24)) : 60;
-        applyRibbonZoom();
-        centreOn(viewDay_.isEmpty() ? QDateTime::currentSecsSinceEpoch() : viewMidnight());
+        if (fit_) {
+            fit_ = false;
+            pxPerHour_ = 60;
+            applyRibbonZoom();
+            centreOn(viewMidnight());
+            return;
+        }
+        fitDayToWindow();
     }
 
     qint64 viewMidnight() const
