@@ -570,13 +570,21 @@ drawn smaller and centred. `Ctrl+wheel` zooms. The caption appends the percentag
 not fitted. **The pan is clamped in the paint**, not in the drag handler, so a runaway
 drag, a zoom change or a narrower pane can never leave the frame somewhere unreachable.
 
-Between the title and the zoom controls sits the transport: `⏮` (previous frame), `▶`/`⏸`
-(play/pause the day), `⏭` (next frame), and a speed button that cycles 1, 2, 4, 8, 16
-frames per second (default 4). The transport acts on the **frames list**, not on the
+Between the title and the zoom controls sits the transport: `⏮` (previous frame),
+`◀`/`⏸` (play backwards), `▶`/`⏸` (play forward), `⏭` (next frame), and a speed button
+that cycles 1, 2, 4, 8, 16 frames per second (default 4). The `◀` glyph is
+`media-playback-start` mirrored at runtime — no theme ships a "play backwards" icon, and
+mirroring the forward one is exactly the intended meaning. The transport acts on the **frames list**, not on the
 preview directly: stepping moves the list's current row, and the preview, the caption and
 the ribbon playhead are all reactions to that one selection. Playing is a `QTimer` whose
 interval is `1000 / fps`; when the day runs out the timer stops and the button returns to
-`▶`. Pressing play while the last frame is current starts again from the first.
+`▶`. Pressing play while the last frame is current starts again from the first; pressing
+reverse while the first frame is current rewinds from the last.
+
+The transport is **one machine with a direction**, not two players: `playDir_` is `+1` or
+`-1`, and the button for the running direction shows `⏸`. Pressing the *other* button
+while frames run turns the day around where it stands — no stop, no jump, which is the
+point of having both. Pressing the running direction's button pauses.
 
 While playing, the current row is centred in the list (`PositionAtCenter`, not
 `EnsureVisible` — at the bottom edge the list reads as something that happens to move
@@ -662,9 +670,10 @@ These are the rules a user of this program has learned. Keep them.
    a local process, and the status bar says what is happening ("building … (2 of 3)").
 9. **Playback and hand-picking are two different pointers.** The solid highlight line on
    the ribbon is where the person has moved to; while frames run, a **dotted** line with
-   its `HH:mm` chip shows where playback has reached. The amber line (the real clock) is
-   never replaced by either. One gesture, one reading: a person glancing at the ribbon
-   can tell "now", "what I am looking at" and "what is running" apart.
+   its `HH:mm` chip shows where playback has reached, and the chip carries `◀` when the
+   day is running backwards. The amber line (the real clock) is never replaced by
+   either. A person glancing at the ribbon can tell "now", "what I am looking at",
+   "what is running" and "which way" apart.
 10. **Everything that shows a frame follows the frame list.** Preview, caption and
     playhead are reactions to the list's current row, so playback cannot drift away from
     what is on screen.

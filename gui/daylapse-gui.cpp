@@ -661,12 +661,14 @@ public:
     QString focusDay_;      // the day the panel has open: its 00 is labelled
     qint64 playhead_ = 0;   // frame being played back, 0 = none
     bool playing_ = false;
+    int playDir_ = 1;
 
 public:
-    void setPlayhead(qint64 t, bool playing)
+    void setPlayhead(qint64 t, bool playing, int dir = 1)
     {
         playhead_ = t;
         playing_ = playing;
+        playDir_ = dir;
         update();
     }
     std::function<void(const QString &, qint64, qint64)> onSlotNew;
@@ -885,7 +887,10 @@ protected:
             const int px = xFor(playhead_);
             p.setPen(QPen(accent, 2, Qt::DotLine));
             p.drawLine(px, kPadTop, px, rulerY + 10);
-            const QString hm = QDateTime::fromSecsSinceEpoch(playhead_).toString("HH:mm");
+            // A reverse run says so on its own chip: the line alone cannot tell you
+            // which way the day is going.
+            const QString hm = (playDir_ < 0 ? QString("\u25c0 ") : QString())
+                               + QDateTime::fromSecsSinceEpoch(playhead_).toString("HH:mm");
             const int tw = QFontMetrics(tiny).horizontalAdvance(hm) + 8;
             const int tx = qBound(0, px - tw / 2, width() - tw);
             p.setPen(Qt::NoPen);
@@ -1467,16 +1472,21 @@ public:
         prevBtn_->setToolTip("Previous frame");
         playBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), QString(), this);
         playBtn_->setToolTip("Play the day like a movie");
+        // Reverse play: the same glyph, turned around. There is no 'play backwards'
+        // icon in the theme, so the forward one is mirrored.
+        revBtn_ = new QPushButton(flippedIcon("media-playback-start"), QString(), this);
+        revBtn_->setToolTip("Play the day backwards");
         nextBtn_ = new QPushButton(QIcon::fromTheme("media-skip-forward"), QString(), this);
         nextBtn_->setToolTip("Next frame");
         speedBtn_ = new QPushButton("4 fps", this);
         speedBtn_->setToolTip("Playback speed: click to cycle 1, 2, 4, 8, 16 frames per second");
-        for (QPushButton *b : {prevBtn_, playBtn_, nextBtn_, speedBtn_}) {
+        for (QPushButton *b : {prevBtn_, revBtn_, playBtn_, nextBtn_, speedBtn_}) {
             b->setFixedHeight(22);
             b->setStyleSheet(cueStyle());
             previewHead->addWidget(b, 0, Qt::AlignVCenter);
         }
         prevBtn_->setFixedWidth(28);
+        revBtn_->setFixedWidth(28);
         playBtn_->setFixedWidth(30);
         nextBtn_->setFixedWidth(28);
         speedBtn_->setFixedWidth(56);
@@ -1499,7 +1509,8 @@ public:
 
         connect(prevBtn_, &QPushButton::clicked, this, [this] { stepFrame(-1); });
         connect(nextBtn_, &QPushButton::clicked, this, [this] { stepFrame(1); });
-        connect(playBtn_, &QPushButton::clicked, this, [this] { togglePlayback(); });
+        connect(playBtn_, &QPushButton::clicked, this, [this] { togglePlayback(1); });
+        connect(revBtn_, &QPushButton::clicked, this, [this] { togglePlayback(-1); });
         connect(speedBtn_, &QPushButton::clicked, this, [this] {
             static const double speeds[] = {1, 2, 4, 8, 16};
             int i = 0;
@@ -1512,8 +1523,8 @@ public:
         playTimer_ = new QTimer(this);
         playTimer_->setInterval(int(1000 / playFps_));
         connect(playTimer_, &QTimer::timeout, this, [this] {
-            if (!stepFrame(1))
-                stopPlayback();     // the day ran out
+            if (!stepFrame(playDir_))
+                stopPlayback();     // the day ran out, either way
         });
 
         connect(zoomInBtn, &QPushButton::clicked, this, [this] {
@@ -2734,19 +2745,27 @@ private:
             centreOn(epoch);
     }
 
-    void startPlayback()
+    // The transport is one machine with a direction, not two players. The button for
+    // the way it is running shows a pause; the other still shows its arrow and, pressed
+    // while running, turns the day around where it stands.
+    void startPlayback(int dir)
     {
         if (pane_ != Pane::Frames || searchMode_ || framesList_->count() < 2)
             return;
-        // Sitting at the end means "play it again"; anywhere else continues from
-        // where the day is.
-        if (framesList_->currentRow() < 0 || framesList_->currentRow() >= framesList_->count() - 1)
-            framesList_->setCurrentRow(0);
+        const int last = framesList_->count() - 1;
+        int row = framesList_->currentRow();
+        if (dir > 0)
+            row = (row < 0 || row >= last) ? 0 : row;        // at the end: run it again
+        else
+            row = (row < 0 || row <= 0) ? last : row;        // at the start: rewind from the end
+        framesList_->setCurrentRow(row);
+        playDir_ = dir;
         playing_ = true;
-        playBtn_->setIcon(QIcon::fromTheme("media-playback-pause"));
-        playBtn_->setToolTip("Pause");
+        updatePlayIcons();
         playTimer_->start(int(1000 / playFps_));
-        statusBar()->showMessage(QString("playing at %1 fps").arg(playFps_), 2500);
+        statusBar()->showMessage(
+            QString("playing %1 at %2 fps").arg(dir > 0 ? "forward" : "backwards").arg(playFps_),
+            2500);
         syncPlayhead();
     }
 
@@ -2755,17 +2774,38 @@ private:
         playing_ = false;
         if (playTimer_)
             playTimer_->stop();
-        playBtn_->setIcon(QIcon::fromTheme("media-playback-start"));
-        playBtn_->setToolTip("Play the day like a movie");
+        updatePlayIcons();
         syncPlayhead();
     }
 
-    void togglePlayback()
+    void togglePlayback(int dir)
     {
-        if (playing_)
+        if (playing_ && playDir_ == dir)
             stopPlayback();
         else
-            startPlayback();
+            startPlayback(dir);
+    }
+
+    void updatePlayIcons()
+    {
+        const bool fwd = playing_ && playDir_ > 0;
+        const bool rev = playing_ && playDir_ < 0;
+        playBtn_->setIcon(QIcon::fromTheme(fwd ? "media-playback-pause" : "media-playback-start"));
+        playBtn_->setToolTip(fwd ? "Pause" : "Play the day like a movie");
+        revBtn_->setIcon(rev ? QIcon::fromTheme("media-playback-pause")
+                             : flippedIcon("media-playback-start"));
+        revBtn_->setToolTip(rev ? "Pause" : "Play the day backwards");
+    }
+
+    // A theme has no "play backwards" glyph; the forward one mirrored is the same
+    // shape turned around, which is exactly the meaning.
+    QIcon flippedIcon(const QString &name)
+    {
+        const QIcon src = QIcon::fromTheme(name);
+        const QPixmap pm = src.pixmap(16, 16);
+        if (pm.isNull())
+            return src;
+        return QIcon(QPixmap::fromImage(pm.toImage().mirrored(true, false)));
     }
 
     void setPlayFps(double fps)
@@ -2786,7 +2826,7 @@ private:
         qint64 epoch = 0;
         if (pane_ == Pane::Frames && !searchMode_)
             epoch = epochOfItem(framesList_->currentItem());
-        ribbon_->setPlayhead(playing_ ? epoch : 0, playing_);
+        ribbon_->setPlayhead(playing_ ? epoch : 0, playing_, playDir_);
     }
 
     void showPreview(QListWidgetItem *item)
@@ -3476,6 +3516,8 @@ private:
     QPushButton *playBtn_ = nullptr;
     QPushButton *nextBtn_ = nullptr;
     QPushButton *speedBtn_ = nullptr;
+    QPushButton *revBtn_ = nullptr;
+    int playDir_ = 1;
     Ribbon *ribbon_ = nullptr;
     DayStripHeader *dayHeader_ = nullptr;
     QScrollArea *ribbonScroll_ = nullptr;
