@@ -1165,7 +1165,10 @@ public:
 
         auto *previewBox = new QWidget(this);
         auto *previewLay = new QVBoxLayout(previewBox);
-        previewLay->setContentsMargins(0, 0, 0, 0);
+        // The pane starts on the splitter's edge line; without a margin the word
+        // "Preview" sat on top of it.
+        previewLay->setContentsMargins(8, 8, 8, 6);
+        previewLay->setSpacing(6);
         auto *previewTitle = new QLabel("Preview", this);
         previewTitle->setStyleSheet("font-weight: 600;");
         preview_ = new FramePreview(this);
