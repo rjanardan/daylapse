@@ -566,8 +566,10 @@ Double-click opens the original file with the desktop handler.
 
 Constants: `kPadTop 4`, `kCapH 14` (capture lane), `kGap 4`, `kPlanH 30` (planner lane),
 `kRulerH 16`, `kSlotSecs 1800` (a cell is 30 minutes). Zoom is `pxh_` in px/hour with
-steps `{24, 40, 60, 90, 120, 180}` (default 60); `Fit day` uses `viewportWidth / 24`;
-`Today` jumps to today **and** fits 00:00–24:00 across the window.
+steps `{24, 40, 60, 90, 120, 180}` (default 60). `Fit day` and `Today` lay 24 h 30 min
+across the viewport and scroll 15 minutes before midnight, so the 00:00 and 24:00 cells
+are not sliced by the pane edge; `Today` also jumps to today. The viewed day keeps its
+`00` label, and the boundary just before it drops its `24` so the two do not collide.
 
 Wheel pans one hour, `Shift+wheel` one day, `Ctrl+wheel` zooms. Day labels stick to the
 viewport edge while their day is on screen.

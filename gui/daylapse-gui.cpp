@@ -624,6 +624,7 @@ private:
     int pxh_ = 60;
     int offset_ = 0;
     QString today_;
+    QString focusDay_;
 };
 
 // One canvas, two lanes, many days: the read-only capture ribbon on top and the
@@ -657,6 +658,7 @@ public:
     std::function<void(int, const QString &)> onSlotState;           // id, planned|done|missed
     std::function<void(int, int)> onSlotShift;                       // id, minutes
     std::function<void(int)> onSlotDelete;
+    QString focusDay_;      // the day the panel has open: its 00 is labelled
     std::function<void(const QString &, qint64, qint64)> onSlotNew;
     std::function<void(qint64, qint64)> onHover;                     // cell start/end, 0 when none
     std::function<void(int)> onScrollBy;                             // pixels
@@ -667,10 +669,11 @@ public:
     int xForEpoch(qint64 t) const { return xFor(t); }
     qint64 snapAt(int x) const { return snapped(x); }
 
-    void setData(const QVector<RibbonDay> &days, int pxPerHour)
+    void setData(const QVector<RibbonDay> &days, int pxPerHour, const QString &focusDay = QString())
     {
         days_ = days;
         pxh_ = qMax(8, pxPerHour);
+        focusDay_ = focusDay;
         setFixedWidth(int(days_.size() * 24LL * pxh_));
         if (selectedSlot_ >= 0) {
             bool found = false;
@@ -830,9 +833,11 @@ protected:
             p.setFont(tiny);
             p.setPen(QColor(text.red(), text.green(), text.blue(), 170));
             const int stepH = pxh_ >= 100 ? 2 : 4;
-            // The first day gets a 00 at its start; every later day starts where the
-            // previous one ended, and that edge is already labelled 24.
-            for (int h = (i == 0 ? 0 : stepH); h < 24; h += stepH) {
+            // The viewed day keeps its 00 at the start, because a fitted day begins
+            // there with a little of the previous evening to its left. Other days
+            // start on the edge their predecessor already labels 24.
+            const bool showStart = (i == 0 || d.day == focusDay_);
+            for (int h = (showStart ? 0 : stepH); h < 24; h += stepH) {
                 const qint64 hx = dx + qint64(h) * pxh_;
                 p.drawLine(QPointF(hx, rulerY), QPointF(hx, rulerY + 4));
                 p.drawText(QRectF(hx + 2, rulerY + 3, qint64(pxh_) * stepH - 4, 12),
@@ -840,8 +845,10 @@ protected:
                            QString("%1").arg(h, 2, 10, QChar('0')));
             }
             // The day's own end, right-aligned, so the fitted view ends on a readable
-            // 24 rather than a clipped label for the next day's 00.
-            {
+            // 24 rather than a clipped label for the next day's 00. The boundary just
+            // before the viewed day is skipped: its neighbour draws a 00 there.
+            const bool nextIsFocus = (i + 1 < days_.size() && days_.at(i + 1).day == focusDay_);
+            if (!nextIsFocus) {
                 const qint64 hx = dx + 24LL * pxh_;
                 p.drawLine(QPointF(hx, rulerY), QPointF(hx, rulerY + 4));
                 const int tw = QFontMetrics(tiny).horizontalAdvance(QStringLiteral("24")) + 2;
@@ -3139,7 +3146,7 @@ private:
     // the visible width, which is the week-at-a-glance mode.
     void applyRibbonZoom()
     {
-        ribbon_->setData(ribbonDays_, pxPerHour_);
+        ribbon_->setData(ribbonDays_, pxPerHour_, viewDay_);
         dayHeader_->setData(ribbonDays_, pxPerHour_, todayString());
         dayHeader_->setOffset(ribbonScroll_->horizontalScrollBar()->value());
     }
@@ -3164,11 +3171,17 @@ private:
     void fitDayToWindow()
     {
         fit_ = true;
-        pxPerHour_ = qMax(8, int(ribbonScroll_->viewport()->width() / 24));
+        // A quarter hour of the previous day before 00:00 and the same after 24:00,
+        // so the first and last cells are not sliced by the pane edge. The fit is
+        // 24 h 30 min across the viewport, and the scroll sits 15 min before midnight.
+        constexpr double kPadHours = 0.5;      // 15 min at each end
+        const double perHour = ribbonScroll_->viewport()->width() / (24.0 + kPadHours);
+        pxPerHour_ = qMax(8, int(perHour));
         applyRibbonZoom();
         const qint64 start = viewMidnight();
-        QTimer::singleShot(0, this, [this, start] {
-            ribbonScroll_->horizontalScrollBar()->setValue(qMax(0, ribbon_->xFor(start)));
+        const int pad = qMax(1, int(pxPerHour_ * (kPadHours / 2.0)));
+        QTimer::singleShot(0, this, [this, start, pad] {
+            ribbonScroll_->horizontalScrollBar()->setValue(qMax(0, ribbon_->xFor(start) - pad));
             dayHeader_->setOffset(ribbonScroll_->horizontalScrollBar()->value());
         });
     }
