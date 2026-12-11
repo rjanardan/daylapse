@@ -114,9 +114,10 @@ daylapse-gui                     # tray icon plus the control window
 
 ## Cropping a frame
 
-Press **Crop** in the preview header and drag a rectangle: the rest of the frame dims, the
-selection is outlined, and a row offers **Save**, **Save+** or **Cancel**, with the selection
-size in image pixels. `Esc` clears the selection.
+Press **Crop** in the preview header and a rectangle is already there, sitting on the picture
+with **eight handles** — four corners, four edge midpoints. Drag a handle to resize, drag inside
+it to move it, drag outside to start a new one. The rest of the frame dims, and a row offers
+**Save**, **Save+** or **Cancel** with the size in image pixels. `Esc` clears the selection.
 
 - **Save** replaces the frame in place at quality 92 and reloads the preview. The day's text
   index still describes the old picture, so re-index the day when convenient.

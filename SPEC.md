@@ -642,9 +642,16 @@ rather than as a film), and the ribbon scrolls to keep the playhead inside its v
 Double-click opens the original file with the desktop handler.
 
 **Cropping a frame.** The `Crop` button in the header (`transform-crop`, right of the zoom
-controls) turns a drag into a selection: the rest of the frame dims, the selection is outlined
-in black-and-white dashes so it reads on a white slide and a dark one, and a row appears with
-`Save`, `Save+`, `Cancel` and the selection size in image pixels. `Esc` clears the selection.
+controls) opens with a **rectangle already on the frame** — the picture inset by a
+twenty-fifth of each side — and **eight handles**: four corners, four edge midpoints, drawn as
+small white squares with black outlines. Dragging a handle resizes on that axis or both;
+dragging inside the rectangle moves it; dragging outside starts a new one. The rest of the
+frame dims, the outline is black-and-white dashes so it reads on a white slide and a dark one,
+and a row appears with `Save`, `Save+`, `Cancel` and the size in image pixels. `Esc` clears the
+selection. Two rules keep the interaction honest: a **move translates** (its edges are clamped
+so the rectangle cannot leave the picture, never trimmed as it reaches an edge, which would read
+as a resize), and a **resize clamps** to the picture. Nothing is drawn from scratch unless the
+person drags outside the rectangle on purpose.
 
 - The selection is kept in **widget** coordinates and translated to image pixels only when it
   is used (`selectionInImage()`), so zooming or resizing after drawing cannot skew the crop.

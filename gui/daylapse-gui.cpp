@@ -427,7 +427,7 @@ public:
     void setCropMode(bool on)
     {
         cropMode_ = on;
-        sel_ = QRect();
+        sel_ = QRect();          // a default one is laid out on the next paint
         setCursor(on ? Qt::CrossCursor : (zoom_ > 1.0 ? Qt::OpenHandCursor : Qt::ArrowCursor));
         setFocusPolicy(on ? Qt::StrongFocus : Qt::NoFocus);
         if (on)
@@ -483,6 +483,27 @@ public:
 
     // Debug-only: post the press, move and release a drag would deliver, so the pan
     // path can be exercised where synthetic pointer input is discarded.
+    // Debug-only: post the press, move and release a handle drag would deliver, for
+    // verification where synthetic pointer input is discarded.
+    void probeCropDrag(const QPoint &from, const QPoint &to)
+    {
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(from), QPointF(from),
+                          Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(this, &press);
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(to),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(this, &move);
+        QMouseEvent rel(QEvent::MouseButtonRelease, QPointF(to), QPointF(to),
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(this, &rel);
+        repaint();
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
+            const QRect r = selectionInImage();
+            fprintf(stderr, "crop drag %d,%d -> %d,%d : selection %dx%d px\n",
+                    from.x(), from.y(), to.x(), to.y(), r.width(), r.height());
+        }
+    }
+
     void probeDrag(int dx, int dy)
     {
         if (zoom_ <= 1.0)
@@ -505,11 +526,110 @@ public:
     }
 
 protected:
+    enum class Zone { None, New, Move, TopLeft, Top, TopRight, Right, BottomRight,
+                      Bottom, BottomLeft, Left };
+
+    QRect centralRect() const
+    {
+        const QRect shown(at_, want_);
+        const QRect area = rect().adjusted(0, 0, 0, -22);
+        return shown.intersected(area.isValid() ? area : rect());
+    }
+
+    std::array<QRect, 8> handles() const
+    {
+        const int h = 9;
+        const int half = h / 2;
+        const QRect r = sel_;
+        auto box = [&](int x, int y) { return QRect(x - half, y - half, h, h); };
+        return {box(r.left(), r.top()),        box(r.center().x(), r.top()),
+                box(r.right(), r.top()),       box(r.right(), r.center().y()),
+                box(r.right(), r.bottom()),    box(r.center().x(), r.bottom()),
+                box(r.left(), r.bottom()),     box(r.left(), r.center().y())};
+    }
+
+    Zone zoneAt(const QPoint &pt) const
+    {
+        if (sel_.isNull())
+            return Zone::New;
+        const std::array<QRect, 8> hs = handles();
+        const Zone zones[8] = {Zone::TopLeft, Zone::Top, Zone::TopRight, Zone::Right,
+                               Zone::BottomRight, Zone::Bottom, Zone::BottomLeft, Zone::Left};
+        for (int i = 0; i < 8; ++i)
+            if (hs[i].adjusted(-2, -2, 2, 2).contains(pt))
+                return zones[i];
+        if (sel_.contains(pt))
+            return Zone::Move;
+        return Zone::New;
+    }
+
+    void applyZoneCursor(Zone z)
+    {
+        switch (z) {
+        case Zone::TopLeft:
+        case Zone::BottomRight: setCursor(Qt::SizeFDiagCursor); break;
+        case Zone::TopRight:
+        case Zone::BottomLeft: setCursor(Qt::SizeBDiagCursor); break;
+        case Zone::Top:
+        case Zone::Bottom: setCursor(Qt::SizeVerCursor); break;
+        case Zone::Left:
+        case Zone::Right: setCursor(Qt::SizeHorCursor); break;
+        case Zone::Move: setCursor(Qt::SizeAllCursor); break;
+        case Zone::New: setCursor(Qt::CrossCursor); break;
+        case Zone::None: break;
+        }
+    }
+
+    void dragSelection(const QPoint &pt)
+    {
+        const QRect bounds = centralRect();
+        if (zone_ == Zone::Move) {
+            // A move translates. Clamping its edges afterwards would shrink the crop
+            // whenever it reached the picture's edge, which reads as a resize the person
+            // never asked for.
+            QRect r = selStart_;
+            const QPoint delta = pt - pressAt_;
+            const int dx = qBound(bounds.left() - r.left(), delta.x(), bounds.right() - r.right());
+            const int dy = qBound(bounds.top() - r.top(), delta.y(), bounds.bottom() - r.bottom());
+            r.translate(dx, dy);
+            sel_ = r;
+            update();
+            if (onCropChanged)
+                onCropChanged();
+            return;
+        }
+
+        QRect r = selStart_;
+        switch (zone_) {
+        case Zone::TopLeft: r.setTopLeft(pt); break;
+        case Zone::Top: r.setTop(pt.y()); break;
+        case Zone::TopRight: r.setTopRight(pt); break;
+        case Zone::Right: r.setRight(pt.x()); break;
+        case Zone::BottomRight: r.setBottomRight(pt); break;
+        case Zone::Bottom: r.setBottom(pt.y()); break;
+        case Zone::BottomLeft: r.setBottomLeft(pt); break;
+        case Zone::Left: r.setLeft(pt.x()); break;
+        default: r = QRect(pressAt_, pt); break;      // Zone::New
+        }
+        r = r.normalized().intersected(bounds);
+        if (r.width() < 8 || r.height() < 8)
+            return;
+        sel_ = r;
+        update();
+        if (onCropChanged)
+            onCropChanged();
+    }
+
     void mousePressEvent(QMouseEvent *e) override
     {
         if (cropMode_ && e->button() == Qt::LeftButton) {
-            cropFrom_ = e->pos();
-            sel_ = QRect(cropFrom_, QSize());
+            zone_ = zoneAt(e->pos());
+            pressAt_ = e->pos();
+            selStart_ = sel_;
+            if (zone_ == Zone::New) {
+                selStart_ = QRect(e->pos(), QSize());
+                sel_ = selStart_;
+            }
             update();
             return;
         }
@@ -526,11 +646,14 @@ protected:
     void mouseMoveEvent(QMouseEvent *e) override
     {
         if (cropMode_ && (e->buttons() & Qt::LeftButton)) {
-            const QRect area = rect().adjusted(0, 0, 0, -22);
-            sel_ = QRect(cropFrom_, e->pos()).normalized().intersected(area);
-            update();
-            if (onCropChanged)
-                onCropChanged();
+            if (zone_ == Zone::None)          // hovering, no drag yet
+                applyZoneCursor(zoneAt(e->pos()));
+            else
+                dragSelection(e->pos());
+            return;
+        }
+        if (cropMode_) {
+            applyZoneCursor(zoneAt(e->pos()));
             return;
         }
         if (!dragging_) {
@@ -544,8 +667,15 @@ protected:
     void mouseReleaseEvent(QMouseEvent *e) override
     {
         if (cropMode_ && e->button() == Qt::LeftButton) {
-            if (sel_.width() < 8 || sel_.height() < 8)
-                sel_ = QRect();          // a click is not a crop
+            if (sel_.width() < 8 || sel_.height() < 8) {
+                // A click outside the rectangle starts over from the default one rather
+                // than leaving the crop empty.
+                const QRect bounds = centralRect();
+                const int mx = qMax(8, bounds.width() / 25);
+                const int my = qMax(8, bounds.height() / 25);
+                sel_ = bounds.adjusted(mx, my, -mx, -my);
+            }
+            zone_ = Zone::None;
             update();
             if (onCropChanged)
                 onCropChanged();
@@ -615,6 +745,20 @@ protected:
         p.drawImage(at, shown);
         p.setClipping(false);
 
+        if (cropMode_ && sel_.isNull() && !want_.isEmpty()) {
+            // Open with a rectangle already on the frame: the usual crop is "most of it",
+            // and dragging an edge is cheaper than drawing from nothing.
+            const QRect shown(at_, want_);
+            const int mx = qMax(8, shown.width() / 25);
+            const int my = qMax(8, shown.height() / 25);
+            sel_ = shown.adjusted(mx, my, -mx, -my).intersected(area);
+            if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                fprintf(stderr, "crop default: at=%d,%d want=%dx%d sel=%d,%d %dx%d\n",
+                        at_.x(), at_.y(), want_.width(), want_.height(),
+                        sel_.x(), sel_.y(), sel_.width(), sel_.height());
+            if (onCropChanged)
+                onCropChanged();
+        }
         if (cropMode_ && !sel_.isNull()) {
             // Dim what will be dropped, then outline what stays: two lines so the
             // selection reads on a white slide and on a dark one.
@@ -627,6 +771,15 @@ protected:
             p.drawRect(sel_.adjusted(-1, -1, 1, 1));
             p.setPen(QPen(Qt::white, 1));
             p.drawRect(sel_);
+            // Eight handles: four corners and four edge midpoints. The whole set is drawn
+            // every time so the target never has to be guessed.
+            p.setPen(QPen(Qt::black, 1));
+            p.setBrush(Qt::white);
+            for (const QRect &h : handles()) {
+                p.drawRect(h);
+                p.setBrush(Qt::white);
+            }
+            p.setBrush(Qt::NoBrush);
         }
 
         p.setPen(palette().color(QPalette::WindowText));
@@ -662,6 +815,9 @@ private:
     bool dragging_ = false;
     bool cropMode_ = false;
     QRect sel_;
+    QRect selStart_;
+    QPoint pressAt_;
+    Zone zone_ = Zone::None;
     QPoint cropFrom_;
     QPoint at_;      // where the drawn frame starts, in widget coordinates
     QSize want_;     // the size it is drawn at
@@ -2259,6 +2415,12 @@ public:
                                                              p[2].toInt(), p[3].toInt()));
                     }
                     else if (cmd.startsWith("crop-save\t")) saveCrop(cmd.mid(10) == "copy");
+                    else if (cmd.startsWith("crop-drag\t")) {
+                        const QStringList p = cmd.mid(10).split(",");
+                        if (p.size() == 4)
+                            preview_->probeCropDrag(QPoint(p[0].toInt(), p[1].toInt()),
+                                                    QPoint(p[2].toInt(), p[3].toInt()));
+                    }
                     // Drives the width combo the way a pick does: setCurrentIndex emits
                     // the signal a user's choice emits.
                     else if (cmd.startsWith("width-index\t"))
