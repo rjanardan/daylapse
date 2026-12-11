@@ -157,7 +157,7 @@ slots(id INTEGER PRIMARY KEY, day TEXT, start INTEGER, end INTEGER,
       text TEXT NOT NULL, done INTEGER DEFAULT 0,
       created INTEGER, updated INTEGER,
       state TEXT NOT NULL DEFAULT 'planned')  -- 'planned' | 'done' | 'missed'
-slots_fts(body, day, epoch, frame_id-ish columns)
+slots_fts(body, day UNINDEXED, slot_id UNINDEXED)
 
 meta(k TEXT PRIMARY KEY, v TEXT)
 ```

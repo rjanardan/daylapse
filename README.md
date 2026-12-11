@@ -42,6 +42,9 @@ Nothing leaves the machine. There is no network code in any of the three pieces.
 
 The CLI runs on any Linux with bash and ffmpeg. The GUI needs Qt 6 and is optional. Search needs `tesseract` and `imagemagick`; without them capture and video still work and `daylapse search` says so.
 
+The design rationale, the interaction contract, the decision log and the
+verification recipes live in [SPEC.md](SPEC.md).
+
 ## Install
 
 ```bash
