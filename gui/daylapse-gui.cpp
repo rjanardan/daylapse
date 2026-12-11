@@ -1606,9 +1606,12 @@ public:
         intervalSpin_ = new QSpinBox(this);
         intervalSpin_->setRange(5, 3600);
         intervalSpin_->setSuffix(QString());
+        // Same inset the combos get from two leading spaces: a spin box does not honour
+        // padding-left under Breeze either, but it parses around a prefix.
+        intervalSpin_->setPrefix(QStringLiteral("  "));
         intervalSpin_->setToolTip("Seconds between screenshots");
         intervalSpin_->setValue(configInt("interval", 60));
-        intervalSpin_->setFixedWidth(62);
+        intervalSpin_->setFixedWidth(68);
         intervalSpin_->setFixedHeight(24);
         // A clock glyph instead of the word "Interval": the row needs every pixel it
         // can get, and the tooltip carries the meaning.
@@ -1622,7 +1625,7 @@ public:
         // what the frames are for, and every preset is a measured size.
         widthCombo_ = new QComboBox(this);
         static const QPair<const char *, int> kProfiles[] = {
-            {"1280", 1280}, {"1600", 1600}, {"1920", 1920}, {"Screen", 0}};
+            {"  1280", 1280}, {"  1600", 1600}, {"  1920", 1920}, {"  Screen", 0}};
         for (const auto &prof : kProfiles)
             widthCombo_->addItem(prof.first, prof.second);
         const int stored = configInt("width", 1600);
