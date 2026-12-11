@@ -417,8 +417,57 @@ public:
     }
 
     std::function<void()> onOpen;
+    std::function<void()> onCropChanged;
     bool hasFrame() const { return !image_.isNull(); }
     QString path() const { return path_; }
+
+    // ---- crop ---------------------------------------------------------------
+    // The selection is kept in widget coordinates and translated to image pixels only
+    // when it is used, so zooming or resizing after drawing it cannot skew the crop.
+    void setCropMode(bool on)
+    {
+        cropMode_ = on;
+        sel_ = QRect();
+        setCursor(on ? Qt::CrossCursor : (zoom_ > 1.0 ? Qt::OpenHandCursor : Qt::ArrowCursor));
+        setFocusPolicy(on ? Qt::StrongFocus : Qt::NoFocus);
+        if (on)
+            setFocus();
+        update();
+        if (onCropChanged)
+            onCropChanged();
+    }
+    bool cropMode() const { return cropMode_; }
+
+    void setSelectionRect(const QRect &widgetRect)
+    {
+        sel_ = widgetRect.normalized();
+        update();
+        if (onCropChanged)
+            onCropChanged();
+    }
+    QRect selection() const { return sel_; }
+
+    // The selection in image pixels, or a null rect when there is nothing worth saving.
+    QRect selectionInImage() const
+    {
+        if (sel_.isNull() || want_.isEmpty() || image_.isNull())
+            return QRect();
+        const double sx = double(image_.width()) / want_.width();
+        const double sy = double(image_.height()) / want_.height();
+        QRect r(int((sel_.x() - at_.x()) * sx), int((sel_.y() - at_.y()) * sy),
+                int(sel_.width() * sx), int(sel_.height() * sy));
+        return r.intersected(QRect(QPoint(0, 0), image_.size()));
+    }
+
+    // Re-read the file from disk after an overwrite: the path did not change, the
+    // pixels did.
+    void reload()
+    {
+        if (path_.isEmpty())
+            return;
+        image_ = QImage(path_);
+        update();
+    }
 
     // 1.0 is "fit the pane"; below that the frame is drawn smaller than the pane,
     // above it the image is clipped and drag pans around it.
@@ -458,6 +507,12 @@ public:
 protected:
     void mousePressEvent(QMouseEvent *e) override
     {
+        if (cropMode_ && e->button() == Qt::LeftButton) {
+            cropFrom_ = e->pos();
+            sel_ = QRect(cropFrom_, QSize());
+            update();
+            return;
+        }
         if (e->button() == Qt::LeftButton && zoom_ > 1.0) {
             dragging_ = true;
             dragFrom_ = e->pos();
@@ -470,6 +525,14 @@ protected:
 
     void mouseMoveEvent(QMouseEvent *e) override
     {
+        if (cropMode_ && (e->buttons() & Qt::LeftButton)) {
+            const QRect area = rect().adjusted(0, 0, 0, -22);
+            sel_ = QRect(cropFrom_, e->pos()).normalized().intersected(area);
+            update();
+            if (onCropChanged)
+                onCropChanged();
+            return;
+        }
         if (!dragging_) {
             QWidget::mouseMoveEvent(e);
             return;
@@ -480,12 +543,32 @@ protected:
 
     void mouseReleaseEvent(QMouseEvent *e) override
     {
+        if (cropMode_ && e->button() == Qt::LeftButton) {
+            if (sel_.width() < 8 || sel_.height() < 8)
+                sel_ = QRect();          // a click is not a crop
+            update();
+            if (onCropChanged)
+                onCropChanged();
+            return;
+        }
         if (dragging_ && e->button() == Qt::LeftButton) {
             dragging_ = false;
             setCursor(Qt::OpenHandCursor);
             return;
         }
         QWidget::mouseReleaseEvent(e);
+    }
+
+    void keyPressEvent(QKeyEvent *e) override
+    {
+        if (cropMode_ && e->key() == Qt::Key_Escape) {
+            sel_ = QRect();
+            update();
+            if (onCropChanged)
+                onCropChanged();
+            return;
+        }
+        QWidget::keyPressEvent(e);
     }
 
     void wheelEvent(QWheelEvent *e) override
@@ -526,9 +609,25 @@ protected:
             pan_.setY(qBound(0, pan_.y(), maxY));
             at = QPoint(area.x() - pan_.x(), area.y() - pan_.y());
         }
+        at_ = at;
+        want_ = want;
         p.setClipRect(area);
         p.drawImage(at, shown);
         p.setClipping(false);
+
+        if (cropMode_ && !sel_.isNull()) {
+            // Dim what will be dropped, then outline what stays: two lines so the
+            // selection reads on a white slide and on a dark one.
+            QPainterPath outside;
+            outside.addRect(area);
+            QPainterPath hole;
+            hole.addRect(sel_.intersected(area));
+            p.fillPath(outside.subtracted(hole), QColor(0, 0, 0, 90));
+            p.setPen(QPen(Qt::black, 1, Qt::DashLine));
+            p.drawRect(sel_.adjusted(-1, -1, 1, 1));
+            p.setPen(QPen(Qt::white, 1));
+            p.drawRect(sel_);
+        }
 
         p.setPen(palette().color(QPalette::WindowText));
         // A day summary can be a paragraph; the caption stays one line and elides.
@@ -561,6 +660,11 @@ private:
     QPoint panAtDrag_;
     QPoint dragFrom_;
     bool dragging_ = false;
+    bool cropMode_ = false;
+    QRect sel_;
+    QPoint cropFrom_;
+    QPoint at_;      // where the drawn frame starts, in widget coordinates
+    QSize want_;     // the size it is drawn at
 };
 
 // ---------------------------------------------------------------- timeline ---
@@ -1825,6 +1929,14 @@ public:
         zoomOutBtn->setToolTip("Zoom out (Ctrl+wheel on the image)");
         auto *zoomFitBtn = new QPushButton("Fit", this);
         zoomFitBtn->setToolTip("Fit the frame to the pane");
+        cropBtn_ = new QPushButton(QIcon::fromTheme("transform-crop"), QString(), this);
+        cropBtn_->setCheckable(true);
+        cropBtn_->setFixedHeight(22);
+        cropBtn_->setFixedWidth(28);
+        cropBtn_->setStyleSheet(cueStyle());
+        cropBtn_->setToolTip("Crop: drag a rectangle over the frame, then Save or Save+");
+        previewHead->addWidget(cropBtn_, 0, Qt::AlignVCenter);
+
         auto *zoomInBtn = new QPushButton("+", this);
         zoomInBtn->setToolTip("Zoom in (Ctrl+wheel on the image)");
         for (QPushButton *b : {zoomOutBtn, zoomFitBtn, zoomInBtn}) {
@@ -1861,6 +1973,28 @@ public:
             updateSelectionUi();
         };
 
+        cropRow_ = new QWidget(this);
+        auto *cropLay = new QHBoxLayout(cropRow_);
+        cropLay->setContentsMargins(0, 0, 0, 0);
+        cropLay->setSpacing(4);
+        cropInfo_ = new QLabel("Drag a rectangle over the frame", cropRow_);
+        cropInfo_->setStyleSheet("color: palette(mid);");
+        saveCropBtn_ = new QPushButton("Save", cropRow_);
+        saveCopyBtn_ = new QPushButton("Save+", cropRow_);
+        cancelCropBtn_ = new QPushButton("Cancel", cropRow_);
+        for (QPushButton *b : {saveCropBtn_, saveCopyBtn_, cancelCropBtn_}) {
+            b->setFixedHeight(24);
+            b->setStyleSheet(cueStyle());
+        }
+        saveCropBtn_->setToolTip("Replace this frame with the cropped image");
+        saveCopyBtn_->setToolTip("Keep this frame and add the crop as a new frame right after it");
+        cropLay->addWidget(cropInfo_, 1);
+        cropLay->addWidget(saveCropBtn_, 0);
+        cropLay->addWidget(saveCopyBtn_, 0);
+        cropLay->addWidget(cancelCropBtn_, 0);
+        cropRow_->setVisible(false);
+        previewLay->addWidget(cropRow_);
+
         noteRow_ = new QWidget(this);
         auto *noteLay = new QHBoxLayout(noteRow_);
         noteLay->setContentsMargins(0, 0, 0, 0);
@@ -1888,6 +2022,16 @@ public:
         noteLay->addWidget(createNoteBtn_, 0);
         noteRow_->setVisible(false);
         previewLay->addWidget(noteRow_);
+
+        connect(cropBtn_, &QPushButton::toggled, this, [this](bool on) {
+            preview_->setCropMode(on);
+            cropRow_->setVisible(on);
+            updateCropInfo();
+        });
+        connect(saveCropBtn_, &QPushButton::clicked, this, [this] { saveCrop(false); });
+        connect(saveCopyBtn_, &QPushButton::clicked, this, [this] { saveCrop(true); });
+        connect(cancelCropBtn_, &QPushButton::clicked, this, [this] { cropBtn_->setChecked(false); });
+        preview_->onCropChanged = [this] { updateCropInfo(); };
 
         connect(noteTitle_, &QLineEdit::textChanged, this, [this](const QString &t) {
             createNoteBtn_->setEnabled(!t.trimmed().isEmpty() && film_->paths().size() >= 2);
@@ -2107,6 +2251,14 @@ public:
                     else if (cmd == "note-create") createNote();
                     else if (cmd.startsWith("film-move\t")) film_->moveCurrent(cmd.mid(10).toInt());
                     else if (cmd == "focus-list") framesList_->setFocus();
+                    else if (cmd.startsWith("crop-mode\t")) cropBtn_->setChecked(cmd.mid(10).toInt() != 0);
+                    else if (cmd.startsWith("crop-rect\t")) {
+                        const QStringList p = cmd.mid(10).split(",");
+                        if (p.size() == 4)
+                            preview_->setSelectionRect(QRect(p[0].toInt(), p[1].toInt(),
+                                                             p[2].toInt(), p[3].toInt()));
+                    }
+                    else if (cmd.startsWith("crop-save\t")) saveCrop(cmd.mid(10) == "copy");
                     // Drives the width combo the way a pick does: setCurrentIndex emits
                     // the signal a user's choice emits.
                     else if (cmd.startsWith("width-index\t"))
@@ -3178,6 +3330,86 @@ private:
     }
 
 
+
+    // ---- crop: save over, or save beside ------------------------------------
+    void updateCropInfo()
+    {
+        if (!cropInfo_)
+            return;
+        const QRect r = preview_->selectionInImage();
+        if (r.isNull() || r.width() < 8 || r.height() < 8) {
+            cropInfo_->setText("Drag a rectangle over the frame");
+            saveCropBtn_->setEnabled(false);
+            saveCopyBtn_->setEnabled(false);
+        } else {
+            cropInfo_->setText(QString("selection %1 × %2").arg(r.width()).arg(r.height()));
+            saveCropBtn_->setEnabled(true);
+            saveCopyBtn_->setEnabled(true);
+        }
+    }
+
+    // A copy has to land directly after its source in a name-sorted folder. Frame names
+    // are fixed-width stamps, so a suffix would sort wrong against the next frame; the
+    // next free second does the job and stays a legal frame name.
+    QString nextFreeStampPath(const QString &source) const
+    {
+        QFileInfo info(source);
+        QDateTime when = QDateTime::fromString(info.completeBaseName(), "yyyyMMdd-HHmmss");
+        if (!when.isValid())
+            when = QDateTime::fromSecsSinceEpoch(QDateTime::currentSecsSinceEpoch());
+        for (int step = 1; step < 60; ++step) {
+            const QDateTime candidate = when.addSecs(step);
+            const QString path = info.dir().filePath(
+                candidate.toString("yyyyMMdd-HHmmss") + "." + info.suffix());
+            if (!QFileInfo::exists(path))
+                return path;
+        }
+        return info.dir().filePath(info.completeBaseName() + "-copy." + info.suffix());
+    }
+
+    void saveCrop(bool asCopy)
+    {
+        const QRect r = preview_->selectionInImage();
+        if (r.isNull() || r.width() < 8 || r.height() < 8) {
+            statusBar()->showMessage("crop: drag a rectangle first", 4000);
+            return;
+        }
+        const QString source = preview_->path();
+        QImage img(source);
+        if (img.isNull()) {
+            statusBar()->showMessage("crop: the frame cannot be read", 5000);
+            return;
+        }
+        const QImage cropped = img.copy(r);
+        const QString target = asCopy ? nextFreeStampPath(source) : source;
+
+        // Written through QSaveFile so an interrupted write cannot leave a half frame in
+        // the archive, which would then be indexed as one.
+        QSaveFile out(target);
+        if (!out.open(QIODevice::WriteOnly) || !cropped.save(&out, "JPG", 92) || !out.commit()) {
+            statusBar()->showMessage("crop: could not write " + target, 6000);
+            return;
+        }
+        logEvent(QString("crop %1 %2").arg(asCopy ? "copy" : "over").arg(target));
+
+        cropBtn_->setChecked(false);
+        if (asCopy) {
+            const QString shown = target;
+            refreshFrames(true);
+            for (int i = 0; i < framesList_->count(); ++i) {
+                if (framesList_->item(i)->data(Qt::UserRole).toString() == shown) {
+                    framesList_->setCurrentRow(i);
+                    break;
+                }
+            }
+            statusBar()->showMessage("crop saved as " + QFileInfo(target).fileName(), 8000);
+        } else {
+            preview_->reload();
+            statusBar()->showMessage("cropped in place: " + QFileInfo(target).fileName()
+                                         + " — re-index the day to refresh its text", 9000);
+        }
+    }
+
     // ---- selected set → markdown page --------------------------------------
     bool setMode() const { return film_ && film_->paths().size() >= 2; }
 
@@ -4158,6 +4390,12 @@ private:
     QPushButton *suggestBtn_ = nullptr;
     QPushButton *createNoteBtn_ = nullptr;
     QPushButton *clearSetBtn_ = nullptr;
+    QPushButton *cropBtn_ = nullptr;
+    QWidget *cropRow_ = nullptr;
+    QLabel *cropInfo_ = nullptr;
+    QPushButton *saveCropBtn_ = nullptr;
+    QPushButton *saveCopyBtn_ = nullptr;
+    QPushButton *cancelCropBtn_ = nullptr;
     QAction *actNotesDir_ = nullptr;
     QString titleStem_ = "Frames today";
     QString framesTitleBase_;

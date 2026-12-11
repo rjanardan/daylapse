@@ -112,6 +112,18 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## Cropping a frame
+
+Press **Crop** in the preview header and drag a rectangle: the rest of the frame dims, the
+selection is outlined, and a row offers **Save**, **Save+** or **Cancel**, with the selection
+size in image pixels. `Esc` clears the selection.
+
+- **Save** replaces the frame in place at quality 92 and reloads the preview. The day's text
+  index still describes the old picture, so re-index the day when convenient.
+- **Save+** keeps the frame and writes the crop beside it as the next second —
+  `20261211-165601.jpg` after `20261211-165600.jpg` — so it lands directly after its source in
+  the list without breaking the naming scheme.
+
 ## A set of frames, as a page
 
 Select two or more frames and the preview pane offers an ordered filmstrip plus a title

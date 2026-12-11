@@ -641,6 +641,23 @@ rather than as a film), and the ribbon scrolls to keep the playhead inside its v
 
 Double-click opens the original file with the desktop handler.
 
+**Cropping a frame.** The `Crop` button in the header (`transform-crop`, right of the zoom
+controls) turns a drag into a selection: the rest of the frame dims, the selection is outlined
+in black-and-white dashes so it reads on a white slide and a dark one, and a row appears with
+`Save`, `Save+`, `Cancel` and the selection size in image pixels. `Esc` clears the selection.
+
+- The selection is kept in **widget** coordinates and translated to image pixels only when it
+  is used (`selectionInImage()`), so zooming or resizing after drawing cannot skew the crop.
+  A click smaller than 8 × 8 px is treated as a click, not a crop.
+- `Save` overwrites the frame in place through `QSaveFile`, at JPEG quality 92 (the archive is
+  quality 85, so a re-save loses as little as possible), then reloads the preview from disk.
+  The frame's text in the index is now stale, and the status line says so: re-index the day.
+- `Save+` writes a copy whose name sorts **immediately after** its source. A suffix cannot do
+  this: names are fixed-width stamps `YYYYMMDD-HHmmss.jpg` and the list sorts by name, so any
+  suffix compares against the next frame's first digit. The copy therefore takes the **next
+  free second** — `20261211-165601.jpg` after `20261211-165600.jpg` — which stays a legal frame
+  name, sorts right, and cannot collide with a real frame (capture is a minute apart).
+
 **A set of frames, turned into a page.** With two or more frames selected the pane grows
 two rows: an **ordered filmstrip** of the selection under the image, and a title field with
 `Suggest (beta)` and `Create note`.
