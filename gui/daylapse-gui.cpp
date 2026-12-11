@@ -1290,9 +1290,10 @@ public:
         dayCombo_ = new QComboBox(this);
         dayCombo_->setToolTip("Day to view");
         dayCombo_->setMinimumContentsLength(12);
-        // The date sat hard against the combo's frame; a little air on the left.
-        dayCombo_->setStyleSheet("QComboBox { padding-left: 6px; }");
-        dayCombo_->setFixedHeight(24);
+        // The date sat hard against the combo's frame. A stylesheet on the combo
+        // either loses the style's chevron or draws a second frame inside the first,
+        // so the inset is made in the text itself, below: the native control keeps
+        // its frame and its arrow.
         controlRow->addWidget(dayCombo_, 0);
 
         intervalSpin_ = new QSpinBox(this);
@@ -3243,7 +3244,9 @@ private:
         dayCombo_->clear();
         for (int i = days.size() - 1; i >= 0; --i) {
             const int n = counts.at(i);
-            dayCombo_->addItem(QString("%1 (%2)").arg(days.at(i)).arg(n), days.at(i));
+            // Two spaces keep the date off the frame. The item's data is still the
+            // bare day, so nothing that reads currentData() is affected.
+            dayCombo_->addItem(QString("  %1 (%2)").arg(days.at(i)).arg(n), days.at(i));
         }
         const int idx = dayCombo_->findData(keep.isEmpty() ? viewDay_ : keep);
         if (idx >= 0)
