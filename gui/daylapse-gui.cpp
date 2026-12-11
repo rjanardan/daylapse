@@ -1100,7 +1100,17 @@ public:
         searchEdit_ = new QLineEdit(this);
         searchEdit_->setPlaceholderText("when did I…   course, document, site (Ctrl+F)");
         searchEdit_->setClearButtonEnabled(false);
-        searchEdit_->setFixedHeight(24);
+        searchEdit_->setFixedHeight(26);
+        // Without an edge the field is indistinguishable from the empty row, and the
+        // Search button sits at the far right where it cannot hint at the boundary.
+        searchEdit_->setStyleSheet(
+            "QLineEdit {"
+            "  border: 1px solid palette(mid);"
+            "  border-radius: 4px;"
+            "  padding: 1px 7px;"
+            "  background: palette(base);"
+            "}"
+            "QLineEdit:focus { border-color: palette(highlight); }");
         searchBtn_ = new QPushButton(QIcon::fromTheme("edit-find"), "Search", this);
         searchBtn_->setEnabled(false);
         searchBtn_->setFixedHeight(24);
