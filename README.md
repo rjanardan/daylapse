@@ -115,7 +115,8 @@ daylapse-gui                     # tray icon plus the control window
 ## A set of frames, as a page
 
 Select two or more frames and the preview pane offers an ordered filmstrip plus a title
-field. Drag the cells (or `Alt`+`Left/Right`) to set the order, `Suggest (beta)` proposes a
+field. Drag the cells (or `Alt`+`Left/Right`) to set the order, and use the `×` in a cell's
+corner to drop a frame from the set, `Suggest (beta)` proposes a
 spread of six using the collage's selection, and `Create note` writes:
 
 ```

@@ -630,8 +630,12 @@ two rows: an **ordered filmstrip** of the selection under the image, and a title
 `Suggest (beta)` and `Create note`.
 
 - The filmstrip is the ordering surface, not a grid. Cells are numbered, the current one is
-  outlined, dragging a cell moves it, `Alt+Left/Right` moves the current cell, `Delete` (or
-  right-click) removes a frame from the set, and clicking a cell previews that frame. A grid
+  outlined, dragging a cell moves it, `Alt+Left/Right` moves the current cell, and clicking
+  a cell previews that frame.
+- **Each cell carries its own exit**: a small `×` in the top-right corner drops that frame
+  from the set. It is drawn always rather than on hover, because a gesture that has to be
+  remembered is a gesture that is not used. `Delete` and right-click do the same thing for
+  anyone who reaches for the keyboard first. A grid
   of nine was designed first and rejected: it shrinks the frame below legibility, and
   reordering inside a scrolling grid moves the drag targets under the pointer.
 - `Suggest (beta)` asks the collage's four-step selection for a spread of six frames and

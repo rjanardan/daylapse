@@ -1304,7 +1304,8 @@ public:
         setFixedHeight(kHeight + 2);
         setFocusPolicy(Qt::StrongFocus);
         setCursor(Qt::PointingHandCursor);
-        setToolTip("Drag to reorder. Alt+Left/Right moves the current frame. Delete removes it.");
+        setToolTip("Drag to reorder. Alt+Left/Right moves the current frame. "
+                   "The × in a cell's corner drops it from the set.");
     }
 
     void setPaths(const QStringList &paths)
@@ -1370,6 +1371,16 @@ protected:
             p.setPen(QPen(i == cur_ ? accent : edge, i == cur_ ? 2 : 1));
             p.setBrush(Qt::NoBrush);
             p.drawRoundedRect(cell, 4, 4);
+            // A cell carries its own exit: one small cross, top right, always there so
+            // the gesture does not have to be remembered.
+            const QRect close = closeRect(i);
+            QColor shade = palette().color(QPalette::Text);
+            shade.setAlpha(i == cur_ ? 235 : 150);
+            p.setPen(QPen(shade, 1.4));
+            const QRectF c = QRectF(close).adjusted(3.5, 3.5, -3.5, -3.5);
+            p.drawLine(c.topLeft(), c.bottomRight());
+            p.drawLine(c.topRight(), c.bottomLeft());
+
             p.setPen(palette().color(QPalette::Text));
             QFont f = font();
             f.setPointSizeF(f.pointSizeF() * 0.85);
@@ -1383,6 +1394,13 @@ protected:
         pressIdx_ = indexAt(e->pos());
         pressPos_ = e->pos();
         dragging_ = false;
+        if (pressIdx_ >= 0 && closeRect(pressIdx_).contains(e->pos())) {
+            const QString gone = paths_.at(pressIdx_);
+            pressIdx_ = -1;
+            if (onRemove)
+                onRemove(gone);
+            return;
+        }
         if (pressIdx_ >= 0) {
             cur_ = pressIdx_;
             update();
@@ -1458,6 +1476,12 @@ protected:
 private:
     static constexpr int kCell = 104;
     static constexpr int kHeight = 78;
+
+    QRect closeRect(int i) const
+    {
+        const QRect cell(i * kCell - scroll_ + 2, 2, kCell - 6, kHeight - 2);
+        return QRect(cell.right() - 15, cell.top() + 3, 13, 13);
+    }
 
     int indexAt(const QPoint &pt) const
     {
