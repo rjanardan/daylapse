@@ -190,7 +190,8 @@ The bottom strip carries two lanes on one time axis: what the screen did, and wh
 
 - **Scroll** with the wheel over the ribbon (one hour per notch), `Shift+wheel` for a day, or drag the scrollbar. Seven days back and seven forward are on the axis, so next week is reachable before it happens.
 - **Click an empty cell** to start an entry; **drag across cells** to cover a longer block. The field opens inside the cell you picked, showing the range as its placeholder.
-- **Enter** saves, **Esc** cancels, leaving the field saves. An entry with empty text deletes itself.
+- **Enter** saves, **Esc** cancels, leaving the field saves. An entry with empty text deletes itself, and a click with no drag covers the half hour you clicked.
+- **Type the range in the box** if that comes naturally: `06:00 - 06:30 testing slot` sets the block to 06:00–06:30 and keeps `testing slot` as the label. A range with equal ends (`06:00 - 06:00`) is refused rather than stretched across the day; `23:30 - 00:30` is read as crossing midnight.
 - **Click an entry** to edit it. `Ctrl+D` marks it done, which fills the block; unfinished entries stay dashed.
 - Entries are free text with a time range, so `- 9:05 - 9:50 call with Sheeba` is stored at 09:05, not rounded to the half hour. Overlaps are allowed and nothing complains, which matters when a meeting and a task genuinely run parallel.
 
