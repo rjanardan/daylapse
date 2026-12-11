@@ -2045,6 +2045,7 @@ public:
         // walking of the day is unchanged for a plain up/down.
         framesList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
         framesList_->installEventFilter(this);
+        framesList_->viewport()->installEventFilter(this);
         framesList_->setResizeMode(QListView::Fixed);
         framesList_->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
         framesList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -2868,10 +2869,28 @@ protected:
     // depends on the person remembering a keystroke.
     bool eventFilter(QObject *obj, QEvent *ev) override
     {
+        // Edit mode separates looking from choosing: a click on a row's text or time shows
+        // that frame in the preview and changes nothing about the selection. Only the box
+        // beside a row selects it, so a glance at a password cannot become a tick by
+        // accident.
+        if (editMode_ && obj == framesList_->viewport() && ev->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(ev);
+            if (me->button() == Qt::LeftButton) {
+                const QModelIndex idx = framesList_->indexAt(me->pos());
+                if (idx.isValid()) {
+                    const QRect rowRect = framesList_->visualItemRect(framesList_->item(idx.row()));
+                    const QRect box(rowRect.left(), rowRect.top(), 22, rowRect.height());
+                    if (!box.contains(me->pos())) {
+                        moveCurrentOnly(idx.row());     // preview it, select nothing
+                        return true;                    // and stop the view from selecting
+                    }
+                }
+            }
+        }
         // A set is sticky. Plain arrows move the picture along the day without touching
         // the selection, so a person can check the next frame and still be building the
         // same page. Shift/Ctrl arrows keep their usual meaning (they change the set).
-        if (obj == framesList_ && ev->type() == QEvent::KeyPress && setMode()) {
+        if (obj == framesList_ && ev->type() == QEvent::KeyPress && (setMode() || editMode_)) {
             auto *k = static_cast<QKeyEvent *>(ev);
             if (k->modifiers() == Qt::NoModifier) {
                 int delta = 0;

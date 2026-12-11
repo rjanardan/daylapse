@@ -114,9 +114,10 @@ daylapse-gui                     # tray icon plus the control window
 
 ## Deleting frames
 
-Press **Edit** on the frames header. Every row grows a **checkbox**, and that is how you pick:
-tick the boxes you mean, or use **Select all** / **Invert**. `Ctrl`+click, `Shift`+click and
-`Shift`+`Up/Down` still work for runs. `Delete` then asks
+Press **Edit** on the frames header. Every row grows a **checkbox**, and ticking boxes is how
+you pick — **clicking a row's text previews that frame without selecting it**, so you can look
+before you choose. `Select all` / `Invert` tick in bulk; `Shift`+click and `Shift`+`Up/Down`
+extend a run. `Delete` then asks
 once, with two exits:
 
 - **Move to trash** — the default. Files go to `<archive>/.trash/<day>/`, recoverable, and the

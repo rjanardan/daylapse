@@ -593,10 +593,14 @@ password on screen, a card number — and because most frames are not worth the 
 
 - The pane header becomes `Edit — N selected`, and a row offers `Select all`, `Invert`,
   `Delete`, `Done` next to the count.
-- **Every frame row carries a checkbox** while Edit is on, and the box is the source of
-  truth: ticking it selects the row, clicking a row anywhere else ticks its box, `Select all`
-  and `Invert` drive the boxes, and the boxes are removed again when Edit is left. A tick is
-  the gesture people reach for when the question is "which of these".
+- **Every frame row carries a checkbox** while Edit is on, and the box is the only thing
+  that selects. **Clicking a row's text or time previews that frame and changes nothing** —
+  looking and choosing are separate acts, so a glance at a password cannot become a tick by
+  accident. An event filter on the list's viewport swallows the press for everything outside
+  a 22 px box at the row's left, moving the current item with `NoUpdate` so the preview
+  follows. Plain arrows do the same; `Shift`+arrow still extends a selection.
+- `Select all` and `Invert` drive the boxes directly, and the boxes are removed again when
+  Edit is left.
 - The extended model still works alongside: `Ctrl`+click, `Shift`+click, `Shift`+`Up/Down`,
   `Ctrl+A`.
 - The note-set filmstrip stays out of the way: while Edit is on, a multi-selection means
