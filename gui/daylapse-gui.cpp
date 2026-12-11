@@ -601,6 +601,7 @@ public:
         folderRow->addWidget(new QLabel("Frames:", this));
         folderRow->addWidget(framesPath_, 1);
         folderRow->addWidget(openFrames);
+        folderRow->addWidget(tasksBtn_, 0);
         collageBtn_ = new QPushButton(QIcon::fromTheme("image-x-generic"), "Collage", this);
         collageBtn_->setToolTip("Nine distinctive frames of this day in one image, to annotate as a summary");
         folderRow->addWidget(collageBtn_, 0);
@@ -650,6 +651,13 @@ public:
             b->setFlat(true);
             b->setFixedHeight(22);
         }
+        // Fixed widths and an ignored-size title: the min width of this row used to
+        // grow with the "· N annotated" suffix, which made the whole column jump
+        // when the filter changed.
+        filterAll_->setFixedWidth(58);
+        filterNotes_->setFixedWidth(82);
+        framesTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        framesTitle_->setMinimumWidth(0);
         filterAll_->setChecked(true);
         auto *filterRow = new QHBoxLayout;
         filterRow->setContentsMargins(0, 0, 0, 0);
@@ -662,9 +670,18 @@ public:
         framesList_->setAlternatingRowColors(true);
         framesList_->setUniformItemSizes(true);
         framesList_->setWordWrap(true);        // search results carry a second line
+        // Without this the pane widens to fit the longest row, and toggling
+        // All / Notes made the column jump under the pointer.
+        framesList_->setResizeMode(QListView::Fixed);
+        framesList_->setSizeAdjustPolicy(QAbstractScrollArea::AdjustIgnored);
+        framesList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         framesList_->setToolTip("Up and down arrows walk through the day; "
                                 "double-click opens the file");
         framesLay->addWidget(framesList_, 1);
+        // The frames column is a fixed width on purpose: it was jumping when the
+        // filter changed the header text, and a column that moves under the
+        // pointer is worse than one that cannot be dragged.
+        framesBox->setFixedWidth(360);
         split->addWidget(framesBox);
 
         auto *previewBox = new QWidget(this);
@@ -696,10 +713,13 @@ public:
         previewLay->addLayout(noteHeader);
         noteEdit_ = new QPlainTextEdit(this);
         noteEdit_->setPlaceholderText("What happened here?  Saved as you type, and when you leave the box");
-        noteEdit_->setFixedHeight(88);
+        // Two lines: enough for a label, small enough to leave the preview the room.
+        noteEdit_->setFixedHeight(QFontMetrics(noteEdit_->font()).lineSpacing() * 2 + 18);
         previewLay->addWidget(noteEdit_);
         split->addWidget(previewBox);
-        split->setSizes({340, 760});
+        split->setStretchFactor(0, 0);
+        split->setStretchFactor(1, 1);
+        split->setSizes({360, 740});
         outer->addWidget(split, 1);
 
         // ---- timeline ----------------------------------------------------------
@@ -746,6 +766,13 @@ public:
                     else if (cmd == "clear") clearSearch();
                     else if (cmd == "tasks") showTasks();
                     else if (cmd == "collage") showCollage();
+                    else if (cmd.startsWith("filter\t")) {
+                        const QString which = cmd.mid(QString("filter\t").size()).trimmed();
+                        filterMode_ = (which == "notes") ? 1 : 0;
+                        filterAll_->setChecked(filterMode_ == 0);
+                        filterNotes_->setChecked(filterMode_ == 1);
+                        applyFilter();
+                    }
                     else if (cmd.startsWith("note\t")) {
                         // Text arrives from a shell or a hotkey; the editor's own
                         // autosave does the writing, exactly as when you type.
@@ -896,6 +923,14 @@ public:
         noteEdit_->setPlainText(text);
         noteEdit_->moveCursor(QTextCursor::End);
         noteEdit_->setFocus();
+    }
+
+    void openFilter(const QString &which)
+    {
+        filterMode_ = (which == "notes") ? 1 : 0;
+        filterAll_->setChecked(filterMode_ == 0);
+        filterNotes_->setChecked(filterMode_ == 1);
+        applyFilter();
     }
 
     // Same code paths the buttons and tray menu call, reachable headlessly:
@@ -1355,14 +1390,21 @@ private:
     // arrow-keying through a day should not cost you a sentence.
     void loadNoteFor(const QString &path)
     {
+        const QString incoming = path.isEmpty() ? dayNote_ : frameMeta_.value(path).value(2);
+        // Same frame, same text: touching the editor would move the caret to the
+        // start of the note, and autosave used to do exactly that mid-sentence.
+        if (path == notePath_ && incoming == noteEdit_->toPlainText())
+            return;
         if (noteDirty_ && path == notePath_)
             return;
         if (noteDirty_)
             saveNote(true);
         notePath_ = path;
         loadingNote_ = true;
-        noteEdit_->setPlainText(path.isEmpty() ? dayNote_ : frameMeta_.value(path).value(2));
+        noteEdit_->setPlainText(incoming);
         loadingNote_ = false;
+        if (!incoming.isEmpty())
+            noteEdit_->moveCursor(QTextCursor::End);   // keep writing at the end
         noteDirty_ = false;
         noteTitle_->setText(path.isEmpty() ? "Day note" : "Note for this frame");
     }
@@ -1620,6 +1662,7 @@ int main(int argc, char **argv)
     QString searchText;
     QString noteText;
     bool noteGiven = false;
+    QString filterGiven;
     bool searchGiven = false;
     bool wantTasks = false;
     bool wantCollage = false;
@@ -1629,6 +1672,8 @@ int main(int argc, char **argv)
             wantTasks = true;
         } else if (a == "--collage") {
             wantCollage = true;
+        } else if (a.startsWith("--filter=")) {
+            filterGiven = a.mid(QString("--filter=").size());
         } else if (a.startsWith("--note=")) {
             noteGiven = true;
             noteText = a.mid(QString("--note=").size());
@@ -1670,6 +1715,9 @@ int main(int argc, char **argv)
             } else if (noteGiven) {
                 trace("sending note");
                 probe.write(QString("note\t" + noteText).toUtf8());
+            } else if (!filterGiven.isEmpty()) {
+                trace("sending filter");
+                probe.write(QString("filter\t" + filterGiven).toUtf8());
             } else if (wantCollage) {
                 trace("sending collage");
                 probe.write("collage");
@@ -1713,6 +1761,8 @@ int main(int argc, char **argv)
         w.openTasks();
     else if (noteGiven)
         w.openNote(noteText);
+    else if (!filterGiven.isEmpty())
+        w.openFilter(filterGiven);
     else if (wantCollage)
         w.openCollage();
     else if (argc > 1 && QString(argv[1]) == "--hidden")
