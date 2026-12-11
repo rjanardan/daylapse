@@ -16,6 +16,8 @@
 #include <QFileInfo>
 #include <QDateTime>
 #include <QRegularExpression>
+#include <QContextMenuEvent>
+#include <QMenu>
 #include <QLocalServer>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -394,7 +396,7 @@ struct SlotItem {
     qint64 start = 0;
     qint64 end = 0;          // exclusive
     QString text;
-    bool done = false;
+    QString state = "planned";     // planned | done | missed
 };
 
 struct RibbonDay {
@@ -494,6 +496,9 @@ public:
     std::function<void(qint64)> onSeek;                              // capture lane, ruler
     std::function<void(const QString &, qint64, qint64)> onSlotClick; // day, start, end
     std::function<void(int)> onSlotOpen;                             // planner block id
+    std::function<void(int, const QString &)> onSlotState;           // id, planned|done|missed
+    std::function<void(int)> onSlotDelete;
+    std::function<void(const QString &, qint64, qint64)> onSlotNew;
     std::function<void(int)> onScrollBy;                             // pixels
     std::function<void(int)> onZoom;                                 // +1 / -1
 
@@ -609,17 +614,33 @@ protected:
                 const qint64 a = dx + (s.start - d.start) * pxh_ / 3600;
                 const qint64 b = dx + (s.end - d.start) * pxh_ / 3600;
                 const QRectF box(a + 1, planY + 2, qMax<qint64>(4, b - a - 2), kPlanH - 4);
-                if (s.done) {
-                    p.setPen(Qt::NoPen);
-                    p.setBrush(green);
+                // Three states, three looks: what is still ahead is an outline,
+                // what happened is solid green, what was missed is solid muted red.
+                QColor fill, ink;
+                if (s.state == "done") {
+                    fill = green;
+                    ink = QColor(Qt::white);
+                } else if (s.state == "missed") {
+                    fill = QColor(150, 84, 84);
+                    ink = QColor(Qt::white);
                 } else {
+                    fill = QColor(green.red(), green.green(), green.blue(), 40);
+                    ink = green;
+                }
+                if (s.state == "planned") {
                     p.setPen(QPen(green, 1, Qt::DashLine));
-                    p.setBrush(QColor(green.red(), green.green(), green.blue(), 40));
+                    p.setBrush(fill);
+                } else {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(fill);
                 }
                 p.drawRoundedRect(box, 3, 3);
-                p.setPen(s.done ? QColor(Qt::white) : green);
+                p.setPen(ink);
+                const QString mark = s.state == "done" ? QString::fromUtf8("\u2713 ")
+                                     : s.state == "missed" ? QString::fromUtf8("\u2715 ")
+                                                           : QString();
                 const QString label = QFontMetrics(small).elidedText(
-                    s.text, Qt::ElideRight, int(box.width()) - 8);
+                    mark + s.text, Qt::ElideRight, int(box.width()) - 8);
                 p.drawText(box.adjusted(4, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft, label);
             }
 
@@ -724,6 +745,45 @@ protected:
         update();
     }
 
+    void contextMenuEvent(QContextMenuEvent *ev) override
+    {
+        const int x = ev->pos().x();
+        const SlotItem *hit = slotAt(x);
+        QMenu menu(this);
+        if (hit) {
+            const int id = hit->id;
+            const QString st = hit->state;
+            auto *done = menu.addAction("Mark done");
+            done->setCheckable(true);
+            done->setChecked(st == "done");
+            auto *missed = menu.addAction("Mark missed");
+            missed->setCheckable(true);
+            missed->setChecked(st == "missed");
+            auto *planned = menu.addAction("Back to planned");
+            planned->setCheckable(true);
+            planned->setChecked(st == "planned");
+            menu.addSeparator();
+            auto *edit = menu.addAction("Edit text");
+            auto *del = menu.addAction("Delete entry");
+            QAction *chosen = menu.exec(ev->globalPos());
+            if (!chosen)
+                return;
+            if (chosen == done && onSlotState) onSlotState(id, "done");
+            else if (chosen == missed && onSlotState) onSlotState(id, "missed");
+            else if (chosen == planned && onSlotState) onSlotState(id, "planned");
+            else if (chosen == edit && onSlotOpen) onSlotOpen(id);
+            else if (chosen == del && onSlotDelete) onSlotDelete(id);
+            return;
+        }
+        const qint64 snap = snapped(x);
+        auto *add = menu.addAction("New entry here");
+        if (menu.exec(ev->globalPos()) == add && onSlotNew) {
+            const qint64 dayIdx = x / qMax<qint64>(1, 24LL * pxh_);
+            if (dayIdx >= 0 && dayIdx < days_.size())
+                onSlotNew(days_.at(int(dayIdx)).day, snap, snap + kSlotSecs);
+        }
+    }
+
     void mouseMoveEvent(QMouseEvent *e) override
     {
         const int x = int(e->position().x());
@@ -738,11 +798,10 @@ protected:
             return;
         hoverX_ = x;
         const SlotItem *hit = slotAt(x);
-        setCursor(hit ? Qt::WhatsThisCursor : Qt::PointingHandCursor);
-        setToolTip(hit ? QString("%1–%2  %3%4")
+        setToolTip(hit ? QString("%1–%2  %3   [%4]")
                              .arg(QDateTime::fromSecsSinceEpoch(hit->start).toString("HH:mm"),
                                   QDateTime::fromSecsSinceEpoch(hit->end).toString("HH:mm"),
-                                  hit->text, hit->done ? "  ✓" : "")
+                                  hit->text, hit->state)
                        : QString());
         update();
     }
@@ -1033,6 +1092,11 @@ public:
             openSlotEditor(day, s, e, -1, QString());
         };
         ribbon_->onSlotOpen = [this](int id) { editSlot(id); };
+        ribbon_->onSlotState = [this](int id, const QString &state) { setSlotState(id, state); };
+        ribbon_->onSlotDelete = [this](int id) { deleteSlot(id); };
+        ribbon_->onSlotNew = [this](const QString &day, qint64 s, qint64 e) {
+            openSlotEditor(day, s, e, -1, QString());
+        };
         ribbon_->onScrollBy = [this](int px) {
             auto *bar = ribbonScroll_->horizontalScrollBar();
             bar->setValue(bar->value() + px);
@@ -1082,6 +1146,9 @@ public:
                         filterAll_->setChecked(filterMode_ == 0);
                         filterNotes_->setChecked(filterMode_ == 1);
                         applyFilter();
+                    }
+                    else if (cmd.startsWith("slot-state\t")) {
+                        setSlotStateAt(cmd.mid(QString("slot-state\t").size()));
                     }
                     else if (cmd.startsWith("label\t")) {
                         renameCurrent(cmd.mid(QString("label\t").size()));
@@ -1227,6 +1294,7 @@ public:
     }
 
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
+    void openSlotState(const QString &spec) { setSlotStateAt(spec); }
 
     void renameCurrent(const QString &text)
     {
@@ -1855,18 +1923,56 @@ private:
         }
     }
 
+    // `--slot-state "13:05 done"`: find the entry covering that time and set it,
+    // which is the action the right-click menu performs.
+    void setSlotStateAt(const QString &spec)
+    {
+        static const QRegularExpression re(R"(^\s*(\d{1,2}):(\d{2})\s+(planned|done|missed)\s*$)",
+                                          QRegularExpression::CaseInsensitiveOption);
+        const auto m = re.match(spec.trimmed());
+        if (!m.hasMatch()) {
+            statusBar()->showMessage("expected: 13:05 done | missed | planned", 5000);
+            return;
+        }
+        const qint64 midnight = viewMidnight();
+        const qint64 t = midnight + (m.captured(1).toInt() * 60 + m.captured(2).toInt()) * 60;
+        for (const RibbonDay &d : ribbonDays_)
+            for (const SlotItem &sl : d.plans)
+                if (t >= sl.start && t < sl.end) {
+                    setSlotState(sl.id, m.captured(3).toLower());
+                    return;
+                }
+        statusBar()->showMessage(QString("no planner entry at %1").arg(m.captured(0)), 4000);
+    }
+
+    void setSlotState(int id, const QString &state)
+    {
+        const QString out = run(QString("daylapse slot state %1 %2").arg(id).arg(state), 5000);
+        statusBar()->showMessage(out.section('\n', 0, 0), 3000);
+        timelineSig_.clear();
+        refreshTimeline();
+    }
+
+    void deleteSlot(int id)
+    {
+        const QString out = run(QString("daylapse slot rm %1").arg(id), 5000);
+        statusBar()->showMessage(out.isEmpty() ? "entry deleted" : out.section('\n', 0, 0), 3000);
+        timelineSig_.clear();
+        refreshTimeline();
+    }
+
     // Ctrl+D while editing: the plan either happened or it did not.
     void toggleSlotDone()
     {
         if (slotId_ < 0)
             return;
-        bool done = false;
+        QString state = "planned";
         for (const RibbonDay &d : ribbonDays_)
             for (const SlotItem &s : d.plans)
                 if (s.id == slotId_)
-                    done = s.done;
-        const QString out = run(QString("daylapse slot %1 %2")
-                                    .arg(done ? "undone" : "done").arg(slotId_), 5000);
+                    state = s.state;
+        const QString out = run(QString("daylapse slot state %1 %2")
+                                    .arg(slotId_).arg(state == "done" ? "planned" : "done"), 5000);
         statusBar()->showMessage(out.section('\n', 0, 0), 3000);
         slotEdit_->hide();
         slotId_ = -1;
@@ -1905,8 +2011,13 @@ private:
         const QString hm2 = QDateTime::fromSecsSinceEpoch(end).toString("HH:mm");
         QString cmd;
         if (slotId_ >= 0 && text.isEmpty()) {
-            cmd = QString("daylapse slot rm %1").arg(slotId_);
-        } else if (slotId_ >= 0) {
+            // Clearing the words used to delete the block, which is a trap. Keep
+            // the old text; deleting is an explicit menu action.
+            statusBar()->showMessage("empty text keeps the old label — right-click to delete", 4000);
+            slotId_ = -1;
+            return;
+        }
+        if (slotId_ >= 0) {
             cmd = QString("daylapse slot edit %1 \"%2-%3 %4\"")
                       .arg(slotId_).arg(hm1, hm2, text);
         } else if (!text.isEmpty()) {
@@ -2038,9 +2149,17 @@ private:
                 QString("daylapse-index slot ls --json --since %1").arg(firstDay.toString("yyyy-MM-dd")),
                 6000);
             slotRows = QJsonDocument::fromJson(json.toUtf8()).array();
-            for (const QJsonValue &v : slotRows)
-                slotsSig += QString::number(v.toObject().value("id").toInt()) + ','
-                            + v.toObject().value("text").toString() + ';';
+            // State and times belong in the signature: a right-click from another
+            // process (CLI, hotkey) must repaint, and so must a moved block.
+            for (const QJsonValue &v : slotRows) {
+                const QJsonObject o = v.toObject();
+                slotsSig += QString("%1,%2,%3,%4,%5;")
+                                .arg(o.value("id").toInt())
+                                .arg(o.value("text").toString())
+                                .arg(o.value("state").toString())
+                                .arg(qint64(o.value("start").toDouble()))
+                                .arg(qint64(o.value("end").toDouble()));
+            }
         }
         for (int i = 0; i < 15; ++i) {
             const QDate dd = firstDay.addDays(i);
@@ -2059,7 +2178,9 @@ private:
                 s.start = static_cast<qint64>(o.value("start").toDouble());
                 s.end = static_cast<qint64>(o.value("end").toDouble());
                 s.text = o.value("text").toString();
-                s.done = o.value("done").toInt() != 0;
+                s.state = o.value("state").toString();
+                if (s.state.isEmpty())
+                    s.state = o.value("done").toInt() != 0 ? "done" : "planned";
                 rd.plans.append(s);
             }
             days.append(rd);
@@ -2235,6 +2356,7 @@ int main(int argc, char **argv)
     QString searchText;
     QString noteText;
     QString slotSpec;
+    QString slotStateSpec;
     QString zoomSpec;
     QString labelSpec;
     bool labelEditOnly = false;
@@ -2259,6 +2381,10 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--slot-state=")) {
+            slotStateSpec = a.mid(QString("--slot-state=").size());
+        } else if (a == "--slot-state" && i + 1 < argc) {
+            slotStateSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--slot=")) {
             slotSpec = a.mid(QString("--slot=").size());
         } else if (a == "--slot" && i + 1 < argc) {
@@ -2307,6 +2433,8 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!slotStateSpec.isEmpty()) {
+                probe.write(QString("slot-state\t" + slotStateSpec).toUtf8());
             } else if (!slotSpec.isEmpty()) {
                 trace("sending slot");
                 probe.write(QString("slot\t" + slotSpec).toUtf8());
@@ -2369,6 +2497,8 @@ int main(int argc, char **argv)
         w.openNote(noteText);
     else if (!slotSpec.isEmpty())
         w.openSlot(slotSpec);
+    else if (!slotStateSpec.isEmpty())
+        w.openSlotState(slotStateSpec);
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())

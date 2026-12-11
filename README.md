@@ -192,7 +192,8 @@ The bottom strip carries two lanes on one time axis: what the screen did, and wh
 - **Click an empty cell** to start an entry; **drag across cells** to cover a longer block. The field opens inside the cell you picked, showing the range as its placeholder.
 - **Enter** saves, **Esc** cancels, leaving the field saves. An entry with empty text deletes itself, and a click with no drag covers the half hour you clicked.
 - **Type the range in the box** if that comes naturally: `06:00 - 06:30 testing slot` sets the block to 06:00–06:30 and keeps `testing slot` as the label. A range with equal ends (`06:00 - 06:00`) is refused rather than stretched across the day; `23:30 - 00:30` is read as crossing midnight.
-- **Click an entry** to edit it. `Ctrl+D` marks it done, which fills the block; unfinished entries stay dashed.
+- **Click an entry** to edit its text; **right-click** it to mark it **done**, **missed**, or back to **planned**, to edit, or to delete it. `Ctrl+D` while editing toggles done. A right-click on empty ribbon offers **New entry here**.
+- **Three states, three looks** — planned is a dashed green outline, done is solid green with a check, missed is solid muted red with a cross. Missed is for a plan that did not happen; it is not the same as one still ahead, which is why it has its own state rather than a cleared flag.
 - Entries are free text with a time range, so `- 9:05 - 9:50 call with Sheeba` is stored at 09:05, not rounded to the half hour. Overlaps are allowed and nothing complains, which matters when a meeting and a task genuinely run parallel.
 
 Planner entries live in `slots` in the same SQLite file, are indexed for search, and are written into the day export in Day Planner form:
@@ -201,8 +202,8 @@ Planner entries live in `slots` in the same SQLite file, are indexed for search,
 daylapse slot add "09:00-10:00 Udemy course"
 daylapse slot add "13:00-14:00 Lunch break" --day 2026-12-12
 daylapse slot ls --day 2026-12-11
-daylapse slot done 4
-daylapse export 2026-12-11      # contains "- 09:00 - 10:00 Udemy course"
+daylapse slot state 4 done       # planned | done | missed
+daylapse export 2026-12-11      # contains "- 09:00 - 10:00 Udemy course ✓"
 ```
 
 ## The day collage
@@ -311,6 +312,7 @@ daylapse-gui --label "what this frame was"        # rename the selected row
 daylapse-gui --label-edit                         # open that field for the selected row
 daylapse-gui --slot "13:00-14:00 write the recap"  # open the planner editor on today
 daylapse-gui --zoom=fit|60                        # whole day, or 60 px per hour
+daylapse-gui --slot-state "13:05 done"            # same action as the right-click menu
 daylapse-gui --hidden                          # start minimised to the tray
 ```
 
