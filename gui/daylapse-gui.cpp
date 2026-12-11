@@ -113,6 +113,29 @@ QString ipcSocketPath()
     return dir + "/daylapse-gui.sock";
 }
 
+// The frames column can be dragged between these; the value is remembered in
+// gui.ini because it is a layout preference, not a capture setting.
+constexpr int kFramesMin = 320;
+constexpr int kFramesMax = 760;
+constexpr int kFramesDefault = 470;
+
+QSettings guiPrefs()
+{
+    return QSettings(QSettings::IniFormat, QSettings::UserScope, "daylapse", "gui");
+}
+
+int framesWidthPref()
+{
+    QSettings p = guiPrefs();
+    return qBound(kFramesMin, p.value("framesWidth", kFramesDefault).toInt(), kFramesMax);
+}
+
+void storeFramesWidth(int w)
+{
+    QSettings p = guiPrefs();
+    p.setValue("framesWidth", qBound(kFramesMin, w, kFramesMax));
+}
+
 int configInt(const QString &key, int fallback)
 {
     QFile f(configFile());
@@ -1177,13 +1200,11 @@ public:
         // A collage is an artifact that goes stale when the day fills up; rebuilding
         // belongs on the row, not on a separate button nobody would find.
         framesList_->setContextMenuPolicy(Qt::CustomContextMenu);
-        // The frames column is a fixed width on purpose: it was jumping when the
-        // filter changed the header text, and a column that moves under the
-        // pointer is worse than one that cannot be dragged.
-        // 470 rather than 360: the inline note field carries the annotation, and at
-        // 360 px a sentence was cut after a few words. The preview gives up the
-        // difference, which it can afford at this window height.
-        framesBox->setFixedWidth(470);
+        // The column keeps its width against content changes (the list never sizes
+        // itself), and the handle drags in both directions: a long annotation needs
+        // more room than 470 px, and the preview is what pays for it.
+        framesBox->setMinimumWidth(kFramesMin);
+        framesBox->setMaximumWidth(kFramesMax);
         split->addWidget(framesBox);
 
         auto *previewBox = new QWidget(this);
@@ -1201,6 +1222,21 @@ public:
         // There is no separate note box: the row's own text carries the words,
         // a long sentence or a "- [ ] task", and the preview keeps the height.
         split->addWidget(previewBox);
+        previewBox->setMinimumWidth(320);
+        split->setChildrenCollapsible(false);
+        split->setHandleWidth(6);
+        split->setStretchFactor(0, 0);
+        split->setStretchFactor(1, 1);       // extra width goes to the preview
+        split_ = split;
+        connect(split, &QSplitter::splitterMoved, this, [this](int pos, int) {
+            if (!split_ || applyingSplit_)
+                return;
+            const int w = split_->sizes().value(0);
+            if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                fprintf(stderr, "splitter moved: pos=%d frames=%d\n", pos, w);
+            if (w >= kFramesMin)
+                storeFramesWidth(w);
+        });
         split->setStretchFactor(0, 0);
         split->setStretchFactor(1, 1);
         split->setSizes({360, 740});
@@ -1347,6 +1383,9 @@ public:
                     else if (cmd == "label-edit") {
                         if (auto *it = framesList_->currentItem())
                             startLabelEdit(it);
+                    }
+                    else if (cmd.startsWith("frames-width\t")) {
+                        setFramesWidth(cmd.mid(QString("frames-width\t").size()).trimmed().toInt());
                     }
                     else if (cmd.startsWith("day\t")) {
                         openDay(cmd.mid(QString("day\t").size()));
@@ -1521,7 +1560,44 @@ public:
     void openSlot(const QString &spec) { openSlotFromSpec(spec); }
     void openSlotState(const QString &spec) { setSlotStateAt(spec); }
     void selectSlot(const QString &spec) { selectSlotAt(spec); }
+    void framesWidth(const QString &spec) { setFramesWidth(spec.trimmed().toInt()); }
     void openDay(const QString &day) { showDay(day.trimmed()); }
+
+    void setFramesWidth(int w)
+    {
+        if (!split_)
+            return;
+        const int total = split_->width() - split_->handleWidth();
+        const int fw = qBound(kFramesMin, w, qMin(kFramesMax, total - 320));
+        applyingSplit_ = true;
+        split_->setSizes({fw, total - fw});
+        applyingSplit_ = false;
+        storeFramesWidth(fw);
+        statusBar()->showMessage(QString("frames column %1 px").arg(fw), 4000);
+    }
+
+    // Splitter sizes only stick once the window has a width, so this runs from a
+    // zero-timer after show() rather than from the constructor.
+    void applyFramesWidth()
+    {
+        if (!split_)
+            return;
+        const int total = split_->width() - split_->handleWidth();
+        if (total <= 0)
+            return;
+        const int fw = qBound(kFramesMin, framesWidthPref(), qMin(kFramesMax, total - 320));
+        applyingSplit_ = true;
+        split_->setSizes({fw, total - fw});
+        applyingSplit_ = false;
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "splitter: frames=%d preview=%d (total %d)\n", fw, total - fw, total);
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
+            QWidget *h = split_->handle(1);
+            const QPoint gp = h->mapTo(this, QPoint(0, 0));
+            fprintf(stderr, "splitter handle: x=%d y=%d w=%d h=%d (window %dx%d)\n",
+                    gp.x(), gp.y(), h->width(), h->height(), width(), height());
+        }
+    }
 
     void openPane(const QString &which)
     {
@@ -2858,6 +2934,8 @@ private:
     QPushButton *collageBtn_ = nullptr;
     QPushButton *framesBtn_ = nullptr;
     QPushButton *folderBtn_ = nullptr;
+    QSplitter *split_ = nullptr;
+    bool applyingSplit_ = false;
     Pane pane_ = Pane::Frames;
     QHash<QString, QString> collageSummary_;   // day -> hand-written summary
     int collageCount_ = -1;
@@ -2913,6 +2991,7 @@ int main(int argc, char **argv)
     QString slotSelectSpec;
     QString paneSpec;
     QString daySpec;
+    QString framesWidthSpec;
     QString zoomSpec;
     QString labelSpec;
     bool labelEditOnly = false;
@@ -2937,6 +3016,10 @@ int main(int argc, char **argv)
             labelSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--zoom=")) {
             zoomSpec = a.mid(QString("--zoom=").size());
+        } else if (a.startsWith("--frames-width=")) {
+            framesWidthSpec = a.mid(QString("--frames-width=").size());
+        } else if (a == "--frames-width" && i + 1 < argc) {
+            framesWidthSpec = QString::fromUtf8(argv[++i]);
         } else if (a.startsWith("--day=")) {
             daySpec = a.mid(QString("--day=").size());
         } else if (a == "--day" && i + 1 < argc) {
@@ -3001,6 +3084,8 @@ int main(int argc, char **argv)
                 probe.write(QString("label\t" + labelSpec).toUtf8());
             } else if (!zoomSpec.isEmpty()) {
                 probe.write(QString("zoom\t" + zoomSpec).toUtf8());
+            } else if (!framesWidthSpec.isEmpty()) {
+                probe.write(QString("frames-width\t" + framesWidthSpec).toUtf8());
             } else if (!daySpec.isEmpty()) {
                 probe.write(QString("day\t" + daySpec).toUtf8());
             } else if (!slotSelectSpec.isEmpty()) {
@@ -3079,6 +3164,8 @@ int main(int argc, char **argv)
         w.selectSlot(slotSelectSpec);
     else if (!daySpec.isEmpty())
         w.openDay(daySpec);
+    else if (!framesWidthSpec.isEmpty())
+        w.setFramesWidth(framesWidthSpec.toInt());
     else if (!zoomSpec.isEmpty())
         w.openZoom(zoomSpec);
     else if (!labelSpec.isEmpty())
@@ -3093,6 +3180,8 @@ int main(int argc, char **argv)
         w.hide();
     else
         w.show();
+    // The splitter has no width until the first layout pass, so this waits for it.
+    QTimer::singleShot(120, &w, [&w] { w.applyFramesWidth(); });
 
     if (!w.trayAvailable())
         fprintf(stderr, "no system tray on this desktop; the window still works\n");
