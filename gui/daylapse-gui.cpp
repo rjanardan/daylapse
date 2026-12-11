@@ -1196,8 +1196,21 @@ public:
         auto *outBtn = new QPushButton("−", this);
         auto *inBtn = new QPushButton("+", this);
         for (QPushButton *b : {todayBtn, fitBtn, outBtn, inBtn}) {
-            b->setFlat(true);
+            // A flat word in a strip reads as a label. A hairline border is the
+            // cheapest cue that this is something you can press.
+            b->setFlat(false);
             b->setFixedHeight(22);
+            b->setMinimumWidth(b == outBtn || b == inBtn ? 26 : 0);
+            b->setStyleSheet(
+                "QPushButton {"
+                "  border: 1px solid palette(mid);"
+                "  border-radius: 4px;"
+                "  padding: 0px 8px;"
+                "  background: palette(button);"
+                "}"
+                "QPushButton:hover { border-color: palette(highlight); }"
+                "QPushButton:pressed { background: palette(midlight); }"
+                "QPushButton:focus { border-color: palette(highlight); }");
             ribbonBar->addWidget(b, 0);
         }
         todayBtn->setToolTip("Centre today");
