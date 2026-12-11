@@ -2184,6 +2184,40 @@ private:
 
     void seekTo(qint64 when)
     {
+        // Clicking the capture lane on another day has to move the panel there
+        // first: the frame list only ever holds one day, so a nearest-match inside
+        // it would land on the wrong day and look like the click did nothing.
+        const QString day = QDateTime::fromSecsSinceEpoch(when).toString("yyyy-MM-dd");
+        const bool hasFrames = QDir(framesDir() + "/" + day).entryList({"*.jpg"}, QDir::Files).size() > 0;
+        if (day != viewDay_) {
+            if (!hasFrames) {
+                statusBar()->showMessage(QString("no frames on %1").arg(day), 4000);
+                return;
+            }
+            if (searchMode_) {
+                searchMode_ = false;
+                clearBtn_->setVisible(false);
+                searchHint_->clear();
+                searchEdit_->clear();
+                framesList_->setUniformItemSizes(true);
+            }
+            viewDay_ = day;
+            {
+                QSignalBlocker block(dayCombo_);
+                int idx = dayCombo_->findData(day);
+                if (idx < 0) {
+                    dayCombo_->addItem(day, day);
+                    idx = dayCombo_->count() - 1;
+                }
+                dayCombo_->setCurrentIndex(idx);
+            }
+            metaDay_.clear();
+            timelineSig_.clear();
+            refreshFrames(true);
+            refreshTimeline();
+            centreOn(when);              // the fortnight window moved with the day
+        }
+
         // nearest frame to the clicked moment
         int best = -1;
         qint64 bestDelta = LLONG_MAX;
@@ -2195,6 +2229,11 @@ private:
         if (best >= 0) {
             framesList_->setCurrentRow(best);
             framesList_->scrollToItem(framesList_->item(best));
+            statusBar()->showMessage(
+                QString("%1 · nearest frame %2 min away")
+                    .arg(day)
+                    .arg(qMax<qint64>(0, bestDelta / 60)),
+                3000);
         }
     }
 
