@@ -120,11 +120,13 @@ void setConfigValue(const QString &key, const QString &value)
     }
     if (!replaced)
         lines.insert(lines.size() - (lines.last().isEmpty() ? 1 : 0), key + "=" + value);
-    QFile out(configFile() + ".tmp");
-    if (out.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+    // QSaveFile, not write-then-rename: QFile::rename refuses to overwrite an existing
+    // file, so every settings change after the first silently did nothing.
+    QSaveFile out(configFile());
+    out.setDirectWriteFallback(true);
+    if (out.open(QIODevice::WriteOnly | QIODevice::Text)) {
         out.write(lines.join('\n').toUtf8());
-        out.close();
-        QFile::rename(configFile() + ".tmp", configFile());
+        out.commit();
     }
 }
 
@@ -1594,7 +1596,7 @@ public:
 
         dayCombo_ = new QComboBox(this);
         dayCombo_->setToolTip("Day to view");
-        dayCombo_->setMinimumContentsLength(12);
+        dayCombo_->setMinimumContentsLength(10);
         // The date sat hard against the combo's frame. A stylesheet on the combo
         // either loses the style's chevron or draws a second frame inside the first,
         // so the inset is made in the text itself, below: the native control keeps
@@ -1603,10 +1605,10 @@ public:
 
         intervalSpin_ = new QSpinBox(this);
         intervalSpin_->setRange(5, 3600);
-        intervalSpin_->setSuffix(" s");
+        intervalSpin_->setSuffix(QString());
         intervalSpin_->setToolTip("Seconds between screenshots");
         intervalSpin_->setValue(configInt("interval", 60));
-        intervalSpin_->setFixedWidth(74);
+        intervalSpin_->setFixedWidth(62);
         intervalSpin_->setFixedHeight(24);
         // A clock glyph instead of the word "Interval": the row needs every pixel it
         // can get, and the tooltip carries the meaning.
@@ -1615,6 +1617,24 @@ public:
         intervalIcon->setToolTip("Seconds between screenshots");
         controlRow->addWidget(intervalIcon, 0, Qt::AlignVCenter);
         controlRow->addWidget(intervalSpin_, 0, Qt::AlignVCenter);
+
+        // Capture width, as three profiles rather than a pixel box: the choice is about
+        // what the frames are for, and every preset is a measured size.
+        widthCombo_ = new QComboBox(this);
+        static const QPair<const char *, int> kProfiles[] = {
+            {"1280", 1280}, {"1600", 1600}, {"1920", 1920}, {"Screen", 0}};
+        for (const auto &prof : kProfiles)
+            widthCombo_->addItem(prof.first, prof.second);
+        const int stored = configInt("width", 1600);
+        const int storedIndex = widthCombo_->findData(stored);
+        widthCombo_->setCurrentIndex(storedIndex >= 0 ? storedIndex : 1);   // else Recall
+        widthCombo_->setFixedHeight(24);
+        widthCombo_->setFixedWidth(76);
+        widthCombo_->setToolTip("Width of each captured frame — 1280 for cue-size frames, "
+                                "1600 for readable interface text (241 kB → 148 kB measured), "
+                                "1920 when a diagram has small labels, Screen for the display's "
+                                "own size. Changing it restarts capture.");
+        controlRow->addWidget(widthCombo_, 0, Qt::AlignVCenter);
         outer->addLayout(controlRow);
 
         // ---- find row ------------------------------------------------------------
@@ -1622,6 +1642,8 @@ public:
         // its tooltip. That left room to align the search box with the icon.
         auto *searchRow = new QHBoxLayout;
         searchRow->setSpacing(6);
+        struct RowProbe { QHBoxLayout *l; const char *name; };
+        static RowProbe *probeSearch;
         // The label and the folder icon sit in a box as wide as the frames column,
         // so the search field starts exactly where the preview pane starts.
         searchLeft_ = new QWidget(this);
@@ -2067,6 +2089,10 @@ public:
                     else if (cmd == "note-create") createNote();
                     else if (cmd.startsWith("film-move\t")) film_->moveCurrent(cmd.mid(10).toInt());
                     else if (cmd == "focus-list") framesList_->setFocus();
+                    // Drives the width combo the way a pick does: setCurrentIndex emits
+                    // the signal a user's choice emits.
+                    else if (cmd.startsWith("width-index\t"))
+                        widthCombo_->setCurrentIndex(cmd.mid(12).toInt());
                     else if (cmd == "film-state") {
                         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
                             for (int i = 0; i < film_->paths().size(); ++i)
@@ -2246,6 +2272,22 @@ public:
             statusBar()->showMessage(QString("interval set to %1 s").arg(v), 4000);
             refresh();
         });
+
+        connect(widthCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int i) {
+                    const int w = widthCombo_->itemData(i).toInt();
+                    setConfigValue("width", QString::number(w));
+                    if (state_ == State::Running || state_ == State::Paused) {
+                        run("systemctl --user restart " + kService);
+                        run("sleep 0.4");
+                    }
+                    statusBar()->showMessage(
+                        w > 0 ? QString("frames will be captured %1 px wide").arg(w)
+                              : QString("frames will be captured at the screen's own size"),
+                        5000);
+                    refresh();
+                });
+
 
         viewDay_ = todayString();
         refresh();
@@ -3221,7 +3263,9 @@ private:
         QStringList args{"bundle", "--title", title, "--frames", picked.join(","),
                          "--out", notesDir(), "--link-style",
                          configValue("note_link_style", "wiki"), "--copy-mode",
-                         configValue("note_copy_mode", "downscaled")};
+                         configValue("note_copy_mode", "downscaled"),
+                         "--max-width", QString::number(configInt("note_max_width", 1280)),
+                         "--quality", QString::number(configInt("note_quality", 75))};
         if (!day.isEmpty()) {
             args << "--day" << day;
         }
@@ -4046,7 +4090,11 @@ private:
             const int n = counts.at(i);
             // Two spaces keep the date off the frame. The item's data is still the
             // bare day, so nothing that reads currentData() is affected.
-            dayCombo_->addItem(QString("  %1 (%2)").arg(days.at(i)).arg(n), days.at(i));
+            // The two leading spaces keep the date off the frame (a combo does not
+            // honour padding under Breeze); the count left the label because the pane
+            // header already reads "Frames today — 2026-12-11 (135)".
+            Q_UNUSED(n);
+            dayCombo_->addItem(QString("  %1").arg(days.at(i)), days.at(i));
         }
         const int idx = dayCombo_->findData(keep.isEmpty() ? viewDay_ : keep);
         if (idx >= 0)
@@ -4117,6 +4165,7 @@ private:
     QPushButton *playBtn_ = nullptr;
     QPushButton *nextBtn_ = nullptr;
     QComboBox *speedCombo_ = nullptr;
+    QComboBox *widthCombo_ = nullptr;
     QPushButton *revBtn_ = nullptr;
     int playDir_ = 1;
     Ribbon *ribbon_ = nullptr;

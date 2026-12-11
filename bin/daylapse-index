@@ -1745,7 +1745,7 @@ def main() -> int:
     pb.add_argument("--link-style", choices=["wiki", "markdown"], default="wiki")
     pb.add_argument("--copy-mode", choices=["downscaled", "original"], default="downscaled")
     pb.add_argument("--max-width", type=int, default=1280)
-    pb.add_argument("--quality", type=int, default=70)
+    pb.add_argument("--quality", type=int, default=75)
     pb.set_defaults(func=cmd_bundle)
 
     plb = sub.add_parser("label", help="rename one frame's line in the panel")

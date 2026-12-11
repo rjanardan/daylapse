@@ -21,13 +21,14 @@
 #   daylapse doctor                                              check this session before capturing
 #   daylapse size                                                per-day disk use
 #   daylapse config                                              effective settings + file path
-#   daylapse config set <key> <value>                            interval, fps, grabber, dir, out
+#   daylapse config set <key> <value>                     interval, fps, grabber, width, dir, out
 #
 # Settings load in this order (last wins):
 #   built-in defaults  ->  ~/.config/daylapse/config  ->  DAYLAPSE_* env  ->  flags
 #
 # Config keys: interval (seconds, default 60), fps (playback, default 12),
 #              grabber (auto|spectacle|grim|maim|gnome-screenshot),
+#              width (frame width in pixels, default 1600, 0 = screen size),
 #              dir (frames root), out (video dir)
 set -uo pipefail
 
@@ -36,10 +37,13 @@ CONFIG="${DAYLAPSE_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/daylapse/config}"
 INTERVAL=60
 FPS=12
 GRABBER=auto
+# 0 keeps the screen's own width. 1600 is the recall profile: big interface text stays
+# readable, small text is a cue, and a day costs about half what 1920 costs.
+WIDTH=1600
 ROOT="$HOME/Videos/daylapse/frames"
 OUTDIR="$HOME/Videos/daylapse"
 
-FILE_INTERVAL="" FILE_FPS="" FILE_GRABBER="" FILE_DIR="" FILE_OUT=""
+FILE_INTERVAL="" FILE_FPS="" FILE_GRABBER="" FILE_WIDTH="" FILE_DIR="" FILE_OUT=""
 GRABBERS=()
 
 # USER is not exported by systemd units, cron or minimal container images, and
@@ -69,6 +73,7 @@ load_config() {
       interval) FILE_INTERVAL="$val" ;;
       fps)      FILE_FPS="$val" ;;
       grabber)  FILE_GRABBER="$val" ;;
+      width)    FILE_WIDTH="$val" ;;
       dir)      FILE_DIR="$val" ;;
       out)      FILE_OUT="$val" ;;
     esac
@@ -80,6 +85,7 @@ resolve_settings() {
   [[ -n "$FILE_INTERVAL" ]] && INTERVAL="$FILE_INTERVAL"
   [[ -n "$FILE_FPS" ]]      && FPS="$FILE_FPS"
   [[ -n "$FILE_GRABBER" ]]  && GRABBER="$FILE_GRABBER"
+  [[ -n "$FILE_WIDTH" ]]    && WIDTH="$FILE_WIDTH"
   [[ -n "$FILE_DIR" ]]      && ROOT="$FILE_DIR"
   [[ -n "$FILE_OUT" ]]      && OUTDIR="$FILE_OUT"
   [[ -n "${DAYLAPSE_INTERVAL:-}" ]] && INTERVAL="$DAYLAPSE_INTERVAL"
@@ -92,6 +98,10 @@ resolve_settings() {
 check_settings() {
   [[ "$INTERVAL" =~ ^[0-9]+$ ]] && (( INTERVAL >= 1 )) || die "interval must be a whole number of seconds, got '$INTERVAL'"
   [[ "$FPS" =~ ^[0-9]+$ ]] && (( FPS >= 1 && FPS <= 120 )) || die "fps must be 1-120, got '$FPS'"
+  [[ "$WIDTH" =~ ^[0-9]+$ ]] || die "width must be a whole number of pixels, got '$WIDTH'"
+  if (( WIDTH != 0 )); then
+    (( WIDTH >= 640 && WIDTH <= 5120 )) || die "width must be 0 (screen size) or 640-5120, got '$WIDTH'"
+  fi
   case "$GRABBER" in
     auto|spectacle|grim|maim|gnome-screenshot) ;;
     *) die "grabber must be auto, spectacle, grim, maim or gnome-screenshot (got '$GRABBER')" ;;
@@ -103,6 +113,8 @@ parse_flags() {   # flags that follow the subcommand
     case "$1" in
       --interval|-i) INTERVAL="${2:-}"; shift 2 ;;
       --interval=*)  INTERVAL="${1#*=}"; shift ;;
+      --width|-w)    WIDTH="${2:-}"; shift 2 ;;
+      --width=*)     WIDTH="${1#*=}"; shift ;;
       --fps|-f)      FPS="${2:-}"; shift 2 ;;
       --fps=*)       FPS="${1#*=}"; shift ;;
       --grabber|-g)  GRABBER="${2:-}"; shift 2 ;;
@@ -211,7 +223,15 @@ pick_grabbers() {
 }
 
 to_jpg() {  # $1 source image, $2 jpg target
-  ffmpeg -hide_banner -loglevel error -y -i "$1" -q:v 3 "$2" && rm -f "$1"
+  # Width 0 keeps whatever the screen gave us. Anything else is scaled here rather
+  # than asked of the grabber: spectacle and maim cannot scale, so the one place that
+  # already re-encodes is the honest place to do it. -2 keeps the aspect ratio even.
+  if (( WIDTH > 0 )); then
+    ffmpeg -hide_banner -loglevel error -y -i "$1" -vf "scale=${WIDTH}:-2" -q:v 3 "$2" \
+      && rm -f "$1"
+  else
+    ffmpeg -hide_banner -loglevel error -y -i "$1" -q:v 3 "$2" && rm -f "$1"
+  fi
 }
 
 grab() {  # $1 tool, $2 jpg target; succeeds only if a non-empty file appeared
@@ -366,18 +386,25 @@ cmd_config() {
       printf 'interval   : %ss\n' "$INTERVAL"
       printf 'fps        : %s\n' "$FPS"
       printf 'grabber    : %s\n' "$GRABBER"
+      if (( WIDTH > 0 )); then
+        printf 'width      : %spx\n' "$WIDTH"
+      else
+        printf 'width      : screen size\n'
+      fi
       printf 'dir        : %s\n' "$ROOT"
       printf 'out        : %s\n' "$OUTDIR"
       ;;
     set)
       local key="${2:-}" val="${3:-}"
-      [[ -z "$key" || -z "$val" ]] && die "usage: daylapse config set <interval|fps|grabber|dir|out> <value>"
+      [[ -z "$key" || -z "$val" ]] && die "usage: daylapse config set <interval|fps|grabber|width|dir|out> <value>"
       case "$key" in
         interval) [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 )) || die "interval needs whole seconds" ;;
         fps)      [[ "$val" =~ ^[0-9]+$ ]] && (( val >= 1 && val <= 120 )) || die "fps must be 1-120" ;;
         grabber)  case "$val" in auto|spectacle|grim|maim|gnome-screenshot) ;; *) die "unknown grabber '$val'" ;; esac ;;
+        width)    [[ "$val" =~ ^[0-9]+$ ]] || die "width needs whole pixels"
+                  (( val == 0 || (val >= 640 && val <= 5120) )) || die "width must be 0 or 640-5120" ;;
         dir|out)  [[ "$val" == /* ]] || die "$key needs an absolute path" ;;
-        *) die "unknown key '$key' (interval, fps, grabber, dir or out)" ;;
+        *) die "unknown key '$key' (interval, fps, grabber, width, dir or out)" ;;
       esac
       mkdir -p "${CONFIG%/*}"
       touch "$CONFIG"

@@ -327,12 +327,12 @@ tasks. `meta --day D --json` is the panel's data source for a day: per-frame
 ### 7.1 `bundle` — a page from a set of frames
 
 `daylapse-index bundle --title T --frames p1,p2,… [--day D] [--out DIR] [--link-style
-wiki|markdown] [--copy-mode downscaled|original] [--max-width 1280] [--quality 70]
+wiki|markdown] [--copy-mode downscaled|original] [--max-width 1280] [--quality 75]
 [--stamp "YYYY-MM-DD HHMM"]`
 
 Writes `<stamp> <title>.md` and copies each frame into `attachments/`, named
 `<slug>-NN-HHMM.jpg` so the page order survives in the file names. Defaults: downscaled
-copies (measured 288 kB → 112 kB per frame, −61 %), Obsidian wikilinks, and the stamp being
+copies at 1280 px and quality 75 (measured 288 kB → 112 kB per frame, −61 %), Obsidian wikilinks, and the stamp being
 the moment of export.
 
 - **The page is a source note**: frontmatter (`date`, `time`, `title`, `frames`, `span`,
@@ -974,6 +974,30 @@ captions want the site first).
 **D35 — Never delete user data.** No automatic pruning of frames, notes, slots or
 collages; no "cleanup" that removes a day. Flag stale artefacts in the reply and let the
 person remove them.
+
+---
+
+### 12.1 Capture width: 1600, measured
+
+One frame at 1920 is 279 kB on a mixed day and a day at 60 s is 87 MB, so width was the one
+lever worth pulling. Measured over 12 frames of 2026-12-10, resized with ImageMagick:
+
+| width | q70 | q75 | share of 1920 |
+|---|---|---|---|
+| 1600 | 153 kB | 166 kB | 55–59 % |
+| 1280 | 105 kB | 114 kB | 38–41 % |
+| 1024 | 75 kB | 81 kB | 27–29 % |
+| 800 | 51 kB | 56 kB | 18–20 % |
+
+Legibility was judged by asking the same question of the same region at each width: a web
+application's sidebar menu, the smallest text a frame is likely to carry. 1600 reads
+comfortably, 1280 reads with effort, 1024 is a cue rather than reading matter.
+
+Two consequences are recorded here so they are not re-litigated. **Capture above what any
+single use needs**, because a frame can be shrunk later and never enlarged: that is why the
+default stayed at 1600 rather than following the note export down to 1280. And **the note
+export has its own width** (`note_max_width`), so the archive and the page differ on purpose:
+the archive keeps the option, the page keeps the size.
 
 ---
 

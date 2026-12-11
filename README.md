@@ -314,6 +314,10 @@ The config file is `~/.config/daylapse/config` (override with `DAYLAPSE_CONFIG`)
 interval=60
 fps=12
 grabber=auto
+width=1600
+# notes_dir=/home/you/Videos/daylapse/notes
+# note_max_width=1280
+# note_quality=75
 # dir=/home/you/Videos/daylapse/frames
 # out=/home/you/Videos/daylapse
 ```
@@ -323,10 +327,14 @@ grabber=auto
 | `interval` | `60` | seconds between frames; whole seconds, minimum 1 |
 | `fps` | `12` | playback frame rate for the day video |
 | `grabber` | `auto` | `auto`, `spectacle`, `grim`, `maim` or `gnome-screenshot` |
+| `width` | `1600` | width of each captured frame; `0` keeps the screen's own size. Also on the panel as a dropdown (1280 / 1600 / 1920 / Screen) |
+| `notes_dir` | `<archive>/notes` | where note pages and their `attachments/` go |
+| `note_max_width` | `1280` | width of the images copied into a note |
+| `note_quality` | `75` | JPEG quality of those copies |
 | `dir` | `~/Videos/daylapse/frames` | frame root; one `YYYY-MM-DD` directory per day |
 | `out` | `~/Videos/daylapse` | where `daylapse-YYYY-MM-DD.mp4` files go |
 
-Environment variables `DAYLAPSE_INTERVAL`, `DAYLAPSE_FPS`, `DAYLAPSE_GRABBER`, `DAYLAPSE_DIR`, `DAYLAPSE_OUT` and `DAYLAPSE_CONFIG` work anywhere, which is convenient for a one-off run or a container test.
+Environment variables `DAYLAPSE_INTERVAL`, `DAYLAPSE_FPS`, `DAYLAPSE_GRABBER`, `DAYLAPSE_WIDTH`, `DAYLAPSE_DIR`, `DAYLAPSE_OUT` and `DAYLAPSE_CONFIG` work anywhere, which is convenient for a one-off run or a container test.
 
 `interval` and `fps` decide both the disk cost and how long the video feels. At sixty seconds between frames, a twelve-hour day is 720 frames, about 0.15 GB, and one minute of playback at twelve frames per second.
 
@@ -459,6 +467,25 @@ Three ways out of the archive, in increasing effort:
 3. **`daylapse build`** — the day video, still one command, no panel widgets. Handy for a quick skim of a busy day, and the only artifact that survives pruning the frames.
 
 A day of frames answers "what was on screen at 14:20". A window log answers "how long was I in the editor". [ActivityWatch](https://activitywatch.net/) covers the second question; on Wayland it bundles a watcher that reads the active window through a KWin script on Plasma, a wlroots protocol on Hyprland and Sway, and a GNOME Shell extension on GNOME. Run both and the journal entry writes itself.
+
+## How big are the frames
+
+One 1920-wide frame at the grabber's quality is **279 kB** on a mixed working day, and a day
+at 60 s cadence is about 87 MB. Width is the lever with almost all of the effect:
+
+| width | one frame | a day at 330 frames | still readable |
+|---|---|---|---|
+| 1920 | 214 kB | 71 MB | everything, including a dense sidebar |
+| **1600** (default) | **166 kB** | **55 MB** | interface text, comfortable |
+| 1280 | 114 kB | 38 MB | interface text, with some effort |
+| 1024 | 81 kB | 27 MB | big slide text only |
+
+Frames are captured once and can always be shrunk later — never enlarged — so the default
+sits above what any single use needs. When a diagram has small labels, switch the dropdown
+to 1920 for that session; it writes `width` and restarts capture.
+
+Note images are a separate setting: `note_max_width` 1280 at quality 75 turn a 279 kB frame
+into about 114 kB, which is the right size for a page you read for recall.
 
 ## Privacy
 
