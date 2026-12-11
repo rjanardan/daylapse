@@ -661,6 +661,13 @@ protected:
     {
         if (e->button() != Qt::LeftButton)
             return;
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG")) {
+            const int px = int(e->position().x());
+            const qint64 sn = snapped(px);
+            fprintf(stderr, "click x=%d y=%d epochAt=%lld snapped=%lld cellX=%d pxh=%d\n",
+                    px, int(e->position().y()), (long long)epochAt(px), (long long)sn,
+                    xFor(sn), pxh_);
+        }
         const int y = int(e->position().y());
         const int planY = kPadTop + kCapH + kGap;
         const qint64 dayIdx = e->position().x() / qMax<qint64>(1, 24LL * pxh_);
@@ -744,9 +751,17 @@ private:
         const qint64 t = epochAt(x);
         if (days_.isEmpty())
             return t;
-        const qint64 dayIdx = qBound<qint64>(0, t / 86400 - days_.first().start / 86400,
-                                             days_.size() - 1);
-        const qint64 base = days_.at(int(dayIdx)).start;
+        // Find the day by its own epoch range. Deriving it from t/86400 divided
+        // by the first day's start goes wrong wherever the local offset is not a
+        // whole number of days: in IST that landed on tomorrow's midnight, and
+        // truncating the negative difference snapped every cell half an hour late.
+        qint64 base = days_.first().start;
+        for (const RibbonDay &d : days_) {
+            if (t >= d.start && t < d.start + 86400) {
+                base = d.start;
+                break;
+            }
+        }
         return base + ((t - base) / kSlotSecs) * kSlotSecs;
     }
 
