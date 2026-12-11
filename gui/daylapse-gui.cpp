@@ -2562,18 +2562,29 @@ public:
             }
         });
         connect(framesList_, &QListWidget::itemSelectionChanged, this, [this] { updateSelectionUi(); });
+        connect(framesList_, &QListWidget::itemChanged, this, [this](QListWidgetItem *it) {
+            if (!editMode_ || syncingEdit_)
+                return;
+            syncingEdit_ = true;
+            const bool on = it->checkState() == Qt::Checked;
+            it->setSelected(on);
+            syncingEdit_ = false;
+            updateEditRow();
+        });
         connect(editBtn_, &QPushButton::toggled, this, [this](bool on) { setEditMode(on); });
         connect(editCancelBtn_, &QPushButton::clicked, this, [this] { editBtn_->setChecked(false); });
         connect(editAllBtn_, &QPushButton::clicked, this, [this] {
             for (int i = 0; i < framesList_->count(); ++i)
-                framesList_->item(i)->setSelected(true);
+                editSetChecked(i, true);
+            updateEditRow();
         });
         connect(editInvertBtn_, &QPushButton::clicked, this, [this] {
             for (int i = 0; i < framesList_->count(); ++i) {
                 auto *it = framesList_->item(i);
                 if (!it->data(Qt::UserRole).toString().isEmpty())
-                    it->setSelected(!it->isSelected());
+                    editSetChecked(i, it->checkState() != Qt::Checked);
             }
+            updateEditRow();
         });
         connect(editDeleteBtn_, &QPushButton::clicked, this, [this] { deleteSelectedFrames(); });
         connect(framesBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Frames); });
@@ -3458,6 +3469,8 @@ private:
                 : (day == todayString() ? QString("Frames today — %1 (%2)").arg(day).arg(files.size())
                                         : QString("Frames — %1 (%2)").arg(day).arg(files.size()));
         applyFramesTitle();
+        if (editMode_)
+            syncEditChecks();      // rows rebuilt: give them their boxes back
 
         const QString keep = currentFramePath();
         if (!force && framesList_->count() == shown && shown > 0) {
@@ -3550,6 +3563,7 @@ private:
     {
         editMode_ = on;
         editRow_->setVisible(on);
+        syncEditChecks();          // add or remove the box beside every row
         framesList_->clearSelection();
         if (!on) {
             updateSelectionUi();
@@ -3559,6 +3573,41 @@ private:
         noteRow_->setVisible(false);
         applyFramesTitle();
         updateEditRow();
+    }
+
+    // A box beside every row, because ticking a box is the gesture people reach for when
+    // the question is "which of these". It is the source of truth while Edit is on; the
+    // selection follows it, and a row click moves the box.
+    void syncEditChecks()
+    {
+        if (!framesList_)
+            return;
+        syncingEdit_ = true;
+        for (int i = 0; i < framesList_->count(); ++i) {
+            auto *it = framesList_->item(i);
+            if (it->data(Qt::UserRole).toString().isEmpty())
+                continue;                       // note rows carry no frame
+            if (editMode_) {
+                it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+                if (!it->data(Qt::CheckStateRole).isValid())
+                    it->setCheckState(Qt::Unchecked);
+            } else {
+                it->setFlags(it->flags() & ~Qt::ItemIsUserCheckable);
+                it->setData(Qt::CheckStateRole, QVariant());   // no box when not editing
+            }
+        }
+        syncingEdit_ = false;
+    }
+
+    void editSetChecked(int row, bool on)
+    {
+        auto *it = framesList_->item(row);
+        if (!it)
+            return;
+        syncingEdit_ = true;
+        it->setCheckState(on ? Qt::Checked : Qt::Unchecked);
+        it->setSelected(on);
+        syncingEdit_ = false;
     }
 
     void updateEditRow()
@@ -3800,6 +3849,13 @@ private:
         if (!film_ || !noteRow_)
             return;
         if (editMode_) {
+            syncingEdit_ = true;
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (!it->data(Qt::UserRole).toString().isEmpty())
+                    it->setCheckState(it->isSelected() ? Qt::Checked : Qt::Unchecked);
+            }
+            syncingEdit_ = false;
             updateEditRow();
             return;
         }
@@ -4754,6 +4810,7 @@ private:
     QPushButton *editDeleteBtn_ = nullptr;
     QPushButton *editCancelBtn_ = nullptr;
     bool editMode_ = false;
+    bool syncingEdit_ = false;
     QAction *actNotesDir_ = nullptr;
     QString titleStem_ = "Frames today";
     QString framesTitleBase_;

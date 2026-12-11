@@ -593,8 +593,12 @@ password on screen, a card number — and because most frames are not worth the 
 
 - The pane header becomes `Edit — N selected`, and a row offers `Select all`, `Invert`,
   `Delete`, `Done` next to the count.
-- Selection is the usual extended model: click, `Ctrl`+click, `Shift`+click or
-  `Shift`+`Up/Down`, `Ctrl+A`.
+- **Every frame row carries a checkbox** while Edit is on, and the box is the source of
+  truth: ticking it selects the row, clicking a row anywhere else ticks its box, `Select all`
+  and `Invert` drive the boxes, and the boxes are removed again when Edit is left. A tick is
+  the gesture people reach for when the question is "which of these".
+- The extended model still works alongside: `Ctrl`+click, `Shift`+click, `Shift`+`Up/Down`,
+  `Ctrl+A`.
 - The note-set filmstrip stays out of the way: while Edit is on, a multi-selection means
   "these frames", not "this page". This is why Edit is a mode rather than a keystroke.
 - `Delete` asks once, in a dialog with three exits: **Move to trash** (default, files go to
