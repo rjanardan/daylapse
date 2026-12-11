@@ -112,6 +112,20 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## Deleting frames
+
+Press **Edit** on the frames header. The pane becomes a selection surface: click, `Ctrl`+click,
+`Shift`+click or `Shift`+`Up/Down`, or press **Select all** / **Invert**. `Delete` then asks
+once, with two exits:
+
+- **Move to trash** — the default. Files go to `<archive>/.trash/<day>/`, recoverable, and the
+  index drops their rows, notes and search text.
+- **Delete permanently** — unlink, for something that must not stay: a password on screen, a
+  card number. No undo.
+
+The trash folder sits beside `frames/`, never inside it, so a trashed day never shows up in the
+day selector. Finish with **Done**.
+
 ## Cropping a frame
 
 Press **Crop** in the preview header and a rectangle is already there, sitting on the picture

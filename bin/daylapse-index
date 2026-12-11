@@ -897,6 +897,32 @@ def cmd_meta(args) -> int:
     return 0
 
 
+def cmd_forget(args) -> int:
+    """Drop frames from the index: their rows, their notes and their search text.
+
+    Files are not touched here — moving or removing them is the caller's decision, and in
+    the panel that decision is a move to a trash folder, not an unlink.
+    """
+    paths = [p.strip() for p in (args.frames or "").split(",") if p.strip()]
+    if not paths:
+        print("forget needs --frames PATH[,PATH…]", file=sys.stderr)
+        return 2
+    con = db(create=False)
+    marks = ",".join("?" * len(paths))
+    gone = 0
+    with con:
+        gone = con.execute(f"DELETE FROM frames_fts WHERE path IN ({marks})", paths).rowcount
+        con.execute(f"DELETE FROM notes_fts WHERE frame_path IN ({marks})", paths)
+        con.execute(f"DELETE FROM notes WHERE frame_path IN ({marks})", paths)
+        con.execute(f"DELETE FROM frames WHERE path IN ({marks})", paths)
+    print(f"forgot {len(paths)} frame(s), {gone} search row(s)")
+    return 0
+
+
+def cmd_forget_help():
+    return None
+
+
 def identity_from_path(path: str):
     """The day and epoch a frame's own name states: 20261211-214100.jpg."""
     import re as _re
@@ -1777,6 +1803,11 @@ def main() -> int:
     pb.add_argument("--max-width", type=int, default=1280)
     pb.add_argument("--quality", type=int, default=75)
     pb.set_defaults(func=cmd_bundle)
+
+    pf = sub.add_parser("forget",
+                        help="drop frames from the index: rows, notes and search text")
+    pf.add_argument("--frames", required=True, help="comma-separated paths")
+    pf.set_defaults(func=cmd_forget)
 
     plb = sub.add_parser("label", help="rename one frame's line in the panel")
     plb.add_argument("--frame")

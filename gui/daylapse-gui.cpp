@@ -2003,7 +2003,38 @@ public:
         filterRow->addWidget(framesTitle_, 1);
         filterRow->addWidget(filterAll_, 0);
         filterRow->addWidget(filterNotes_, 0);
+        editBtn_ = new QPushButton("Edit", this);
+        editBtn_->setCheckable(true);
+        editBtn_->setFixedHeight(22);
+        editBtn_->setFixedWidth(46);
+        editBtn_->setToolTip("Select frames and delete them — moved to a trash folder, "
+                             "or removed for good when it is something that must not stay");
+        filterRow->addWidget(editBtn_, 0);
         framesLay->addLayout(filterRow);
+
+        // Actions for the selection, shown only while Edit is on.
+        editRow_ = new QWidget(this);
+        auto *editLay = new QHBoxLayout(editRow_);
+        editLay->setContentsMargins(0, 0, 0, 0);
+        editLay->setSpacing(4);
+        editCount_ = new QLabel("nothing selected", editRow_);
+        editCount_->setStyleSheet("color: palette(mid);");
+        editAllBtn_ = new QPushButton("Select all", editRow_);
+        editInvertBtn_ = new QPushButton("Invert", editRow_);
+        editDeleteBtn_ = new QPushButton("Delete", editRow_);
+        editCancelBtn_ = new QPushButton("Done", editRow_);
+        for (QPushButton *b : {editAllBtn_, editInvertBtn_, editDeleteBtn_, editCancelBtn_}) {
+            b->setFixedHeight(24);
+            b->setStyleSheet(cueStyle());
+        }
+        editDeleteBtn_->setEnabled(false);
+        editLay->addWidget(editCount_, 1);
+        editLay->addWidget(editAllBtn_, 0);
+        editLay->addWidget(editInvertBtn_, 0);
+        editLay->addWidget(editDeleteBtn_, 0);
+        editLay->addWidget(editCancelBtn_, 0);
+        editRow_->setVisible(false);
+        framesLay->addWidget(editRow_);
         framesList_ = new QListWidget(this);
         framesList_->setAlternatingRowColors(true);
         framesList_->setUniformItemSizes(true);
@@ -2415,6 +2446,9 @@ public:
                                                              p[2].toInt(), p[3].toInt()));
                     }
                     else if (cmd.startsWith("crop-save\t")) saveCrop(cmd.mid(10) == "copy");
+                    else if (cmd.startsWith("edit-mode\t")) editBtn_->setChecked(cmd.mid(10).toInt() != 0);
+                    else if (cmd.startsWith("edit-delete\t"))
+                        deleteSelectedFramesNow(cmd.mid(12) == "purge");
                     else if (cmd.startsWith("crop-drag\t")) {
                         const QStringList p = cmd.mid(10).split(",");
                         if (p.size() == 4)
@@ -2528,6 +2562,20 @@ public:
             }
         });
         connect(framesList_, &QListWidget::itemSelectionChanged, this, [this] { updateSelectionUi(); });
+        connect(editBtn_, &QPushButton::toggled, this, [this](bool on) { setEditMode(on); });
+        connect(editCancelBtn_, &QPushButton::clicked, this, [this] { editBtn_->setChecked(false); });
+        connect(editAllBtn_, &QPushButton::clicked, this, [this] {
+            for (int i = 0; i < framesList_->count(); ++i)
+                framesList_->item(i)->setSelected(true);
+        });
+        connect(editInvertBtn_, &QPushButton::clicked, this, [this] {
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (!it->data(Qt::UserRole).toString().isEmpty())
+                    it->setSelected(!it->isSelected());
+            }
+        });
+        connect(editDeleteBtn_, &QPushButton::clicked, this, [this] { deleteSelectedFrames(); });
         connect(framesBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Frames); });
         connect(folderBtn_, &QPushButton::clicked, this, [this] { openPath(mediaRoot()); });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
@@ -3493,6 +3541,136 @@ private:
 
 
 
+
+    // ---- edit mode: select frames, then delete them --------------------------
+    // Edit is a mode, not a keystroke, because deleting is the one action here that
+    // cannot be undone by pressing something else. The two selections are kept apart:
+    // outside Edit a multi-selection builds a note set, inside Edit it means "these".
+    void setEditMode(bool on)
+    {
+        editMode_ = on;
+        editRow_->setVisible(on);
+        framesList_->clearSelection();
+        if (!on) {
+            updateSelectionUi();
+            return;
+        }
+        film_->setVisible(false);
+        noteRow_->setVisible(false);
+        applyFramesTitle();
+        updateEditRow();
+    }
+
+    void updateEditRow()
+    {
+        if (!editRow_)
+            return;
+        const int n = selectedPaths().size();
+        editCount_->setText(n == 0 ? "nothing selected"
+                                   : QString("%1 selected").arg(n));
+        editDeleteBtn_->setEnabled(n > 0);
+        applyFramesTitle();
+    }
+
+    // Debug-only entry: the same work the dialog confirms, without the dialog, because a
+    // modal box cannot be driven reliably by synthetic input in this session.
+    void deleteSelectedFramesNow(bool permanent)
+    {
+        const QStringList picked = selectedPaths();
+        if (picked.isEmpty())
+            return;
+        const QString trashRoot = mediaRoot() + "/.trash";
+        int moved = 0, failed = 0;
+        for (const QString &path : picked) {
+            const QFileInfo info(path);
+            bool ok = false;
+            if (permanent) {
+                ok = QFile::remove(path);
+            } else {
+                const QString dayDir = trashRoot + "/" + info.dir().dirName();
+                QDir().mkpath(dayDir);
+                QString target = dayDir + "/" + info.fileName();
+                for (int n = 1; QFileInfo::exists(target); ++n)
+                    target = QString("%1/%2-%3.%4").arg(dayDir, info.completeBaseName())
+                                 .arg(n).arg(info.suffix());
+                ok = QFile::rename(path, target);
+            }
+            ok ? ++moved : ++failed;
+        }
+        QProcess proc;
+        proc.start("daylapse-index", {"forget", "--frames", picked.join(",")});
+        proc.waitForFinished(20000);
+        logEvent(QString("delete %1 %2 frames").arg(permanent ? "purged" : "trashed").arg(moved));
+        metaDay_.clear();
+        refreshFrames(true);
+        updateEditRow();
+        statusBar()->showMessage(
+            QString("%1 %2 (%3 failed)").arg(moved)
+                .arg(permanent ? "deleted for good" : "moved to " + trashRoot).arg(failed), 9000);
+    }
+
+    void deleteSelectedFrames()
+    {
+        const QStringList picked = selectedPaths();
+        if (picked.isEmpty())
+            return;
+
+        QMessageBox box(this);
+        box.setWindowTitle("Delete frames");
+        box.setText(QString("Delete %1 frame(s)?").arg(picked.size()));
+        // One sentence per line of thought, no hard wraps: Qt wraps to the dialog's
+        // width, and manual breaks looked like a broken line inside a sentence.
+        box.setInformativeText("Move to trash keeps them recoverable in the archive folder. "
+                               "Delete permanently is for things that must not stay — a "
+                               "password, a card number — and cannot be undone.");
+        QPushButton *trash = box.addButton("Move to trash", QMessageBox::AcceptRole);
+        QPushButton *purge = box.addButton("Delete permanently", QMessageBox::DestructiveRole);
+        box.addButton(QMessageBox::Cancel);
+        box.exec();
+        const bool permanent = box.clickedButton() == purge;
+        if (box.clickedButton() != trash && !permanent)
+            return;
+
+        const QString trashRoot = mediaRoot() + "/.trash";
+        int moved = 0, failed = 0;
+        for (const QString &path : picked) {
+            const QFileInfo info(path);
+            bool ok = false;
+            if (permanent) {
+                ok = QFile::remove(path);
+            } else {
+                const QString dayDir = trashRoot + "/" + info.dir().dirName();
+                QDir().mkpath(dayDir);
+                QString target = dayDir + "/" + info.fileName();
+                for (int n = 1; QFileInfo::exists(target); ++n)
+                    target = QString("%1/%2-%3.%4").arg(dayDir, info.completeBaseName())
+                                 .arg(n).arg(info.suffix());
+                ok = QFile::rename(path, target);
+            }
+            ok ? ++moved : ++failed;
+        }
+
+        // The index must not keep describing pictures that are gone.
+        QStringList args{"forget", "--frames", picked.join(",")};
+        QProcess proc;
+        proc.start("daylapse-index", args);
+        proc.waitForFinished(20000);
+
+        logEvent(QString("delete %1 %2 frames").arg(permanent ? "purged" : "trashed").arg(moved));
+        metaDay_.clear();
+        refreshFrames(true);
+        updateEditRow();
+        if (failed)
+            statusBar()->showMessage(
+                QString("%1 %2 (%3 could not be %4)").arg(moved)
+                    .arg(permanent ? "deleted for good" : "moved to " + trashRoot)
+                    .arg(failed).arg(permanent ? "deleted" : "moved"), 9000);
+        else
+            statusBar()->showMessage(
+                permanent ? QString("%1 frame(s) deleted for good").arg(moved)
+                          : QString("%1 frame(s) moved to %2").arg(moved).arg(trashRoot), 8000);
+    }
+
     // ---- crop: save over, or save beside ------------------------------------
     void updateCropInfo()
     {
@@ -3573,7 +3751,7 @@ private:
     }
 
     // ---- selected set → markdown page --------------------------------------
-    bool setMode() const { return film_ && film_->paths().size() >= 2; }
+    bool setMode() const { return !editMode_ && film_ && film_->paths().size() >= 2; }
 
     // Selecting a different current row is how the preview changes; doing it with
     // NoUpdate leaves the set exactly as it was.
@@ -3621,6 +3799,10 @@ private:
     {
         if (!film_ || !noteRow_)
             return;
+        if (editMode_) {
+            updateEditRow();
+            return;
+        }
         const QStringList picked = selectedPaths();
         // A set larger than its display order would be misleading, so the strip keeps
         // any order the person has set and only rebuilds when the membership changes.
@@ -3657,6 +3839,12 @@ private:
     {
         if (!framesTitle_)
             return;
+        if (editMode_) {
+            const int n = selectedPaths().size();
+            framesTitle_->setText(n ? QString("Edit — %1 selected").arg(n)
+                                    : QString("Edit — tick frames, then Delete"));
+            return;
+        }
         const int n = film_ ? film_->paths().size() : 0;
         if (n >= 2)
             framesTitle_->setText(QString("%1 — %2 selected").arg(titleStem_).arg(n));
@@ -4558,6 +4746,14 @@ private:
     QPushButton *saveCropBtn_ = nullptr;
     QPushButton *saveCopyBtn_ = nullptr;
     QPushButton *cancelCropBtn_ = nullptr;
+    QPushButton *editBtn_ = nullptr;
+    QWidget *editRow_ = nullptr;
+    QLabel *editCount_ = nullptr;
+    QPushButton *editAllBtn_ = nullptr;
+    QPushButton *editInvertBtn_ = nullptr;
+    QPushButton *editDeleteBtn_ = nullptr;
+    QPushButton *editCancelBtn_ = nullptr;
+    bool editMode_ = false;
     QAction *actNotesDir_ = nullptr;
     QString titleStem_ = "Frames today";
     QString framesTitleBase_;

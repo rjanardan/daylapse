@@ -340,6 +340,12 @@ tasks. `meta --day D --json` is the panel's data source for a day: per-frame
 
 ---
 
+### 7.0 `forget` — drop frames from the index
+
+`daylapse-index forget --frames p1,p2,…` removes the rows from `frames`, the matching
+`frames_fts` search rows, and any notes attached to those frames. Files are not touched: moving
+them is the caller's decision, and in the panel that decision is a move to a trash folder.
+
 ### 7.1 `bundle` — a page from a set of frames
 
 `daylapse-index bundle --title T --frames p1,p2,… [--day D] [--out DIR] [--link-style
@@ -580,6 +586,25 @@ searchLeft_->setFixedWidth(target - base - 6);   // less the row's spacing
 Hand-derived offsets drifted by 2 px every time the splitter handle changed width.
 
 ### 8.4 Frames pane
+
+**Edit mode** (the `Edit` button on the filter row) turns the pane into a selection surface
+for deleting frames. It exists because the archive will hold things that should not stay — a
+password on screen, a card number — and because most frames are not worth the space. In Edit:
+
+- The pane header becomes `Edit — N selected`, and a row offers `Select all`, `Invert`,
+  `Delete`, `Done` next to the count.
+- Selection is the usual extended model: click, `Ctrl`+click, `Shift`+click or
+  `Shift`+`Up/Down`, `Ctrl+A`.
+- The note-set filmstrip stays out of the way: while Edit is on, a multi-selection means
+  "these frames", not "this page". This is why Edit is a mode rather than a keystroke.
+- `Delete` asks once, in a dialog with three exits: **Move to trash** (default, files go to
+  `<archive>/.trash/<day>/`, still recoverable), **Delete permanently** (unlink, for things
+  that must not stay), and Cancel. The trash lives beside `frames/`, never inside it, so a
+  trashed day cannot appear as a day in the selector.
+- After the move, `daylapse-index forget --frames …` drops the rows, the notes and the search
+  text, so nothing describes a picture that is gone.
+
+Deleting is the only destructive action in the panel, and it is the only one that asks.
 
 Selection is **extended**: a click picks a frame, `Shift`+`Up/Down` (or a click further
 down) extends the run, `Ctrl`+click toggles single rows, `Ctrl+A` takes the visible day.
