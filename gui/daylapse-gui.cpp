@@ -17,6 +17,8 @@
 #include <QDateTime>
 #include <QRegularExpression>
 #include <QContextMenuEvent>
+#include <QSet>
+#include <algorithm>
 #include <QMenu>
 #include <QLocalServer>
 #include <QScrollArea>
@@ -1296,6 +1298,7 @@ public:
             QMenu menu(this);
             auto *rebuild = menu.addAction("Rebuild this collage");
             auto *open = menu.addAction("Open the image");
+            open->setEnabled(QFileInfo::exists(it->data(Qt::UserRole).toString()));
             auto *clear = menu.addAction("Clear the day summary");
             clear->setEnabled(!collageSummary_.value(day).isEmpty());
             QAction *chosen = menu.exec(framesList_->viewport()->mapToGlobal(p));
@@ -1801,11 +1804,10 @@ private:
         actShow_->setText(isVisible() ? "Hide window" : "Show window");
 
         if (pane_ == Pane::Collages) {
-            QDir d(collagesDir());
-            const int have = d.entryList({"*.png"}, QDir::Files).size();
+            QStringList days = daysWithFrames() + collageDays();
+            days.removeDuplicates();
             const QDateTime db = QFileInfo(dataDir() + "/daylapse.db").lastModified();
-            if (have != collageCount_ || db != collageDbMtime_) {
-                collageCount_ = have;
+            if (days.size() != collageCount_ || db != collageDbMtime_) {
                 collageDbMtime_ = db;
                 refreshCollages();
             }
@@ -1852,14 +1854,12 @@ private:
     void setPane(Pane p)
     {
         if (p == Pane::Collages && pane_ != Pane::Collages) {
-            // Entering the collage pane builds the viewed day's collage if it is
-            // missing, so the button always lands on something to look at.
+            // The viewed day first, then any other day that has frames but no
+            // collage, up to a handful so the click never hangs for a minute.
             const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
-            if (!QFileInfo::exists(collagesDir() + "/" + day + ".png")) {
-                statusBar()->showMessage(QString("building the collage for %1…").arg(day));
-                QCoreApplication::processEvents();
-                run(QString("daylapse collage %1").arg(day), 60000);
-            }
+            if (!QFileInfo::exists(collagesDir() + "/" + day + ".png"))
+                buildCollage(day);
+            buildMissingCollages(6);
         }
         pane_ = p;
         if (searchMode_) {
@@ -1878,6 +1878,64 @@ private:
         refreshList();
     }
 
+    QStringList daysWithFrames() const
+    {
+        QStringList out;
+        for (const QString &d : QDir(framesDir()).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
+            if (QDir(framesDir() + "/" + d).entryList({"*.jpg"}, QDir::Files).size() > 0)
+                out.append(d);
+        return out;
+    }
+
+    QStringList collageDays() const
+    {
+        QStringList out;
+        for (const QString &f : QDir(collagesDir()).entryList({"*.png"}, QDir::Files))
+            out.append(QFileInfo(f).completeBaseName());
+        return out;
+    }
+
+    // The Collage button means "show me my days"; a day that has frames but no
+    // collage gets one built rather than silently missing from the list.
+    void buildMissingCollages(int limit)
+    {
+        const QStringList have = collageDays();
+        QStringList todo;
+        for (const QString &d : daysWithFrames())
+            if (!have.contains(d) && !collageBuilding_.contains(d))
+                todo.append(d);
+        if (todo.isEmpty())
+            return;
+        todo.sort();
+        std::reverse(todo.begin(), todo.end());       // newest first
+        if (todo.size() > limit)
+            todo = todo.mid(0, limit);
+        for (int i = 0; i < todo.size(); ++i) {
+            const QString &day = todo.at(i);
+            collageBuilding_.insert(day);
+            statusBar()->showMessage(
+                QString("building the collage for %1… (%2 of %3)").arg(day).arg(i + 1).arg(todo.size()));
+            QCoreApplication::processEvents();
+            run(QString("daylapse collage %1").arg(day), 60000);
+            collageBuilding_.remove(day);
+        }
+        statusBar()->showMessage(QString("%1 collage(s) built").arg(todo.size()), 3000);
+        collageCount_ = -1;
+    }
+
+    void buildCollage(const QString &day)
+    {
+        if (day.isEmpty() || collageBuilding_.contains(day))
+            return;
+        collageBuilding_.insert(day);
+        statusBar()->showMessage(QString("building the collage for %1…").arg(day));
+        QCoreApplication::processEvents();
+        run(QString("daylapse collage %1").arg(day), 60000);
+        collageBuilding_.remove(day);
+        collageCount_ = -1;
+        refreshCollages();
+    }
+
     void refreshList()
     {
         if (pane_ == Pane::Collages)
@@ -1889,7 +1947,12 @@ private:
     void refreshCollages()
     {
         QDir dir(collagesDir());
-        const auto files = dir.entryInfoList({"*.png"}, QDir::Files, QDir::Name | QDir::Reversed);
+        // Rows are days, not files: a day with frames and no collage still belongs
+        // in the list, marked as not built yet.
+        QStringList days = daysWithFrames() + collageDays();
+        days.removeDuplicates();
+        days.sort();
+        std::reverse(days.begin(), days.end());
 
         collageSummary_.clear();
         const QString json = run("daylapse-index notes --json", 6000);
@@ -1899,28 +1962,33 @@ private:
                 collageSummary_.insert(o.value("day").toString(), o.value("text").toString());
         }
 
-        collageCount_ = files.size();
-        framesTitle_->setText(QString("Daily collage (%1)").arg(files.size()));
+        collageCount_ = days.size();
+        framesTitle_->setText(QString("Daily collage (%1)").arg(days.size()));
         const QString keep = currentFramePath();
         QSignalBlocker block(framesList_);
         framesList_->clear();
-        for (const auto &fi : files) {
-            const QString day = fi.completeBaseName();
+        for (const QString &day : days) {
+            const QString path = collagesDir() + "/" + day + ".png";
+            const bool built = QFileInfo::exists(path);
             const QString summary = collageSummary_.value(day).simplified();
-            const QString shown = summary.isEmpty()
-                                      ? QString()
-                                      : "  " + QFontMetrics(framesList_->font())
-                                                    .elidedText(summary, Qt::ElideRight, 230);
+            QString shown;
+            if (!built)
+                shown = collageBuilding_.contains(day) ? QString("  building…")
+                                                       : QString("  no collage yet");
+            else if (!summary.isEmpty())
+                shown = "  " + QFontMetrics(framesList_->font())
+                                   .elidedText(summary, Qt::ElideRight, 230);
             auto *item = new QListWidgetItem(QString("%1%2").arg(day, shown));
-            item->setData(Qt::UserRole, fi.absoluteFilePath());
+            item->setData(Qt::UserRole, built ? path : QString());
             item->setData(Qt::UserRole + 1, day);
-            item->setToolTip(summary.isEmpty() ? "double-click to write the day summary"
-                                               : summary);
+            item->setToolTip(!built ? "no collage yet — select the row to build it"
+                                    : summary.isEmpty() ? "double-click to write the day summary"
+                                                        : summary);
             framesList_->addItem(item);
-            if (fi.absoluteFilePath() == keep)
+            if (built && path == keep)
                 framesList_->setCurrentItem(item);
         }
-        if (!files.isEmpty() && framesList_->currentRow() < 0)
+        if (!days.isEmpty() && framesList_->currentRow() < 0)
             framesList_->setCurrentRow(0);
         showPreview(framesList_->currentItem());
     }
@@ -2038,6 +2106,12 @@ private:
             return;   // a search row for a day note has no frame of its own
         if (pane_ == Pane::Collages) {
             const QString day = item->data(Qt::UserRole + 1).toString();
+            if (item->data(Qt::UserRole).toString().isEmpty()) {
+                // No PNG yet: build it, then show it.
+                preview_->clear(QString("%1 — building the collage…").arg(day));
+                buildCollage(day);
+                return;
+            }
             const QString summary = collageSummary_.value(day).simplified();
             preview_->setFrame(path, QString("%1   ·   %2")
                                          .arg(day,
@@ -2614,6 +2688,7 @@ private:
     QHash<QString, QString> collageSummary_;   // day -> hand-written summary
     int collageCount_ = -1;
     QDateTime collageDbMtime_;
+    QSet<QString> collageBuilding_;            // days being rendered right now
     QString labelDay_;                         // set when renaming a collage row
     bool labelIsCollage_ = false;
     QHash<QString, QStringList> frameMeta_;   // path -> label, url, note, changed

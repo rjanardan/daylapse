@@ -194,7 +194,7 @@ Daily collage (5)
 - **Double-click a row** to write the day's summary in place; the same row text is the day note, so it matches `daylapse note --day`, appears in `daylapse export`, and is searchable. Empty text keeps the old summary; clearing is right-click → **Clear the day summary**.
 - **Right-click** a row for **Rebuild this collage** (regenerates the PNG after the day filled up) and **Open the image**.
 - **Frames** switches back to the minute-by-minute list, which is the default. The All / Edited filters and the day selector belong to the frames pane and hide while collages are showing.
-- Entering the pane builds the viewed day's collage if it does not exist yet, so the button always lands on something.
+- **A day without a collage still has a row.** The list is the union of days with frames and days with collages, so nothing silently disappears. Entering the pane builds the viewed day's collage first, then any other missing one (six at a time, newest first); a remaining unbuilt day shows `no collage yet`, and selecting it builds it before the preview appears.
 
 Scripting: `daylapse-gui --pane=collage|frames`.
 
