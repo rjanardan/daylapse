@@ -4,6 +4,7 @@ APPDIR := $(PREFIX)/share/applications
 ICONDIR := $(PREFIX)/share/icons/hicolor/256x256/apps
 UNITDIR := $(HOME)/.config/systemd/user
 KWINDIR := $(HOME)/.local/share/kwin/scripts
+FONTDIR := $(PREFIX)/share/daylapse/fonts
 
 CXX ?= g++
 CXXFLAGS ?= -O2 -fPIC -std=c++20
@@ -25,7 +26,7 @@ build/daylapse-focusd: focusd/daylapse-focusd.cpp
 # The GUI writes its own icon into the hicolor theme on first start, which is
 # what lets the launcher entry resolve Icon=daylapse.
 install: all
-	install -d $(BINDIR) $(APPDIR) $(UNITDIR) $(ICONDIR) $(KWINDIR)/daylapse-focus/contents/code
+	install -d $(BINDIR) $(APPDIR) $(UNITDIR) $(ICONDIR) $(KWINDIR)/daylapse-focus/contents/code $(FONTDIR)
 	install -m 0755 bin/daylapse $(BINDIR)/daylapse
 	install -m 0755 bin/daylapse-index $(BINDIR)/daylapse-index
 	install -m 0755 bin/daylapse-move $(BINDIR)/daylapse-move
@@ -35,6 +36,9 @@ install: all
 	install -m 0644 systemd/daylapse.service $(UNITDIR)/daylapse.service
 	install -m 0644 systemd/daylapse-gui.service $(UNITDIR)/daylapse-gui.service
 	install -m 0644 systemd/daylapse-focusd.service $(UNITDIR)/daylapse-focusd.service
+	install -m 0644 assets/fonts/PatrickHand-Regular.ttf $(FONTDIR)/PatrickHand-Regular.ttf
+	install -m 0644 assets/fonts/IndieFlower-Regular.ttf $(FONTDIR)/IndieFlower-Regular.ttf
+	install -m 0644 assets/fonts/OFL.txt $(FONTDIR)/OFL.txt
 	install -m 0644 kwin/daylapse-focus/metadata.json $(KWINDIR)/daylapse-focus/metadata.json
 	install -m 0644 kwin/daylapse-focus/contents/code/main.js $(KWINDIR)/daylapse-focus/contents/code/main.js
 	@echo

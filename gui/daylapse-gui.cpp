@@ -1560,6 +1560,7 @@ public:
     std::function<void(const QString &)> onPick;    // a cell was clicked
     std::function<void()> onReorder;
     std::function<void(const QString &)> onRemove;
+    std::function<void()> onCurrent;      // the strip's current cell moved
 
     explicit FilmStrip(QWidget *parent = nullptr) : QWidget(parent)
     {
@@ -1590,9 +1591,13 @@ public:
     {
         if (paths_.isEmpty())
             return;
+        if (cur_ == qBound(0, i, int(paths_.size()) - 1))
+            return;
         cur_ = qBound(0, i, int(paths_.size()) - 1);
         ensureVisible();
         update();
+        if (onCurrent)
+            onCurrent();
     }
 
     void moveCurrent(int delta)
@@ -1606,6 +1611,8 @@ public:
         update();
         if (onReorder)
             onReorder();
+        if (onCurrent)
+            onCurrent();
     }
 
 protected:
@@ -1779,6 +1786,502 @@ private:
     int pressIdx_ = -1;
     bool dragging_ = false;
     QPoint pressPos_;
+};
+
+
+// ---- annotating a slide ---------------------------------------------------
+// Marks are kept as data, in fractions of the picture, so the same file draws them
+// at 1600 in the panel and at 1280 in the note, and so a wrong arrow can be undone.
+// Only two primitives: an arrow, and a label with its own colour, plate and face.
+struct AnnMark
+{
+    bool arrow = true;
+    QPointF a;                 // arrow start, or a label's top-left corner
+    QPointF b;                 // arrow end
+    QString text;
+    QString font = "hand";
+    QString color = "#ffffff";
+    QString bg = "#1b1b1f";
+    double alpha = 0.85;
+    double size = 0.035;
+};
+
+static QString dlFontsDir()
+{
+    // Four places, because a panel started with a different HOME (a test instance, a
+    // second account) still has to find the faces the note renderer will use.
+    const QStringList candidates{
+        qEnvironmentVariable("DAYLAPSE_FONTS"),
+        QDir::homePath() + "/.local/share/daylapse/fonts",
+        QCoreApplication::applicationDirPath() + "/../share/daylapse/fonts",
+        QCoreApplication::applicationDirPath() + "/../assets/fonts",
+    };
+    for (const QString &c : candidates)
+        if (!c.isEmpty() && QFileInfo::exists(c + "/OFL.txt"))
+            return QDir::cleanPath(c);
+    return {};
+}
+
+// The panel and the note renderer must read the same file: a face resolved by name
+// would differ between machines, and the note would not match what was placed.
+static QString dlFontFamily(const QString &key)
+{
+    static QHash<QString, QString> cache;
+    if (cache.contains(key))
+        return cache.value(key);
+    const QString file = key == "hand"       ? "PatrickHand-Regular.ttf"
+                         : key == "script"   ? "IndieFlower-Regular.ttf"
+                                             : QString();
+    QString family;
+    if (!file.isEmpty()) {
+        const QString path = dlFontsDir() + "/" + file;
+        const int id = QFileInfo::exists(path) ? QFontDatabase::addApplicationFont(path) : -1;
+        if (id >= 0)
+            family = QFontDatabase::applicationFontFamilies(id).value(0);
+    }
+    cache.insert(key, family);
+    return family;
+}
+
+class AnnView : public QGraphicsView
+{
+public:
+    std::function<void(QPointF, bool released)> onPoint;
+
+    explicit AnnView(QWidget *parent = nullptr) : QGraphicsView(parent)
+    {
+        setRenderHint(QPainter::Antialiasing, true);
+        setRenderHint(QPainter::SmoothPixmapTransform, true);
+        setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
+        setDragMode(QGraphicsView::NoDrag);
+        setMouseTracking(true);
+        setFrameShape(QFrame::NoFrame);
+    }
+
+protected:
+    void mousePressEvent(QMouseEvent *ev) override
+    {
+        if (ev->button() == Qt::LeftButton && onPoint) {
+            onPoint(mapToScene(ev->pos()), false);
+            ev->accept();
+            return;
+        }
+        QGraphicsView::mousePressEvent(ev);
+    }
+    void mouseReleaseEvent(QMouseEvent *ev) override
+    {
+        if (ev->button() == Qt::LeftButton && onPoint) {
+            onPoint(mapToScene(ev->pos()), true);
+            ev->accept();
+            return;
+        }
+        QGraphicsView::mouseReleaseEvent(ev);
+    }
+    void wheelEvent(QWheelEvent *ev) override
+    {
+        const double step = ev->angleDelta().y() > 0 ? 1.15 : 1.0 / 1.15;
+        scale(step, step);
+        ev->accept();
+    }
+};
+
+class AnnotateWindow : public QDialog
+{
+public:
+    std::function<QString(const QString &)> sidecarPath;   // frame -> json file
+
+    explicit AnnotateWindow(const QString &framePath, QWidget *parent = nullptr)
+        : QDialog(parent), framePath_(framePath)
+    {
+        setWindowTitle("Annotate — " + QFileInfo(framePath).fileName());
+        resize(1200, 800);
+        image_ = QPixmap(framePath);
+        if (image_.isNull()) {
+            QMessageBox::warning(this, "Annotate", "This frame could not be read.");
+            return;
+        }
+        auto *lay = new QVBoxLayout(this);
+        lay->setContentsMargins(10, 8, 10, 8);
+        lay->setSpacing(8);
+
+        auto *bar = new QHBoxLayout;
+        bar->setSpacing(6);
+        arrowBtn_ = new QPushButton(QString::fromUtf8("↗ Arrow"), this);
+        textBtn_ = new QPushButton("T Text", this);
+        for (QPushButton *b : {arrowBtn_, textBtn_})
+            b->setCheckable(true);
+        textBtn_->setChecked(true);
+        arrowBtn_->setFixedHeight(26);
+        textBtn_->setFixedHeight(26);
+        arrowBtn_->setToolTip("Drag from the label to the thing it points at (A)");
+        textBtn_->setToolTip("Click where the label should start, then type (T)");
+
+        fontCombo_ = new QComboBox(this);
+        fontCombo_->addItem("Sans", "sans");
+        fontCombo_->addItem("Hand", "hand");
+        fontCombo_->addItem("Script", "script");
+        fontCombo_->setCurrentIndex(1);
+        fontCombo_->setFixedHeight(26);
+        fontCombo_->setStyleSheet("QComboBox { padding-left: 6px; }");
+
+        textColorBtn_ = new QPushButton("Text", this);
+        plateBtn_ = new QPushButton("Plate", this);
+        plateNone_ = new QCheckBox("no plate", this);
+        for (QWidget *w : {static_cast<QWidget *>(textColorBtn_), static_cast<QWidget *>(plateBtn_)})
+            w->setFixedHeight(26);
+        textColorBtn_->setToolTip("Colour of the writing");
+        plateBtn_->setToolTip("Colour of the plate behind the writing");
+        plateNone_->setToolTip("Write straight on the slide, with no plate");
+        paintSwatch();
+
+        undoBtn_ = new QPushButton(QString::fromUtf8("↶ Undo"), this);
+        undoBtn_->setFixedHeight(26);
+        doneBtn_ = new QPushButton("Done", this);
+        cancelBtn_ = new QPushButton("Cancel", this);
+        for (QPushButton *b : {undoBtn_, doneBtn_, cancelBtn_})
+            b->setFixedHeight(26);
+        doneBtn_->setDefault(true);
+
+        bar->addWidget(arrowBtn_, 0);
+        bar->addWidget(textBtn_, 0);
+        bar->addSpacing(8);
+        bar->addWidget(fontCombo_, 0);
+        bar->addWidget(textColorBtn_, 0);
+        bar->addWidget(plateBtn_, 0);
+        bar->addWidget(plateNone_, 0);
+        bar->addStretch(1);
+        bar->addWidget(undoBtn_, 0);
+        bar->addWidget(cancelBtn_, 0);
+        bar->addWidget(doneBtn_, 0);
+
+        scene_ = new QGraphicsScene(this);
+        scene_->setSceneRect(image_.rect());
+        scene_->addPixmap(image_);
+        view_ = new AnnView(this);
+        view_->setScene(scene_);
+        lay->addLayout(bar);
+        lay->addWidget(view_, 1);
+
+        view_->onPoint = [this](QPointF pt, bool released) { pointAt(pt, released); };
+        connect(arrowBtn_, &QPushButton::clicked, this, [this] { setTool(true); });
+        connect(textBtn_, &QPushButton::clicked, this, [this] { setTool(false); });
+        connect(fontCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { font_ = fontCombo_->currentData().toString(); });
+        connect(textColorBtn_, &QPushButton::clicked, this, [this] {
+            const QColor c = QColorDialog::getColor(textColor_, this, "Text colour");
+            if (c.isValid()) {
+                textColor_ = c;
+                paintSwatch();
+            }
+        });
+        connect(plateBtn_, &QPushButton::clicked, this, [this] {
+            const QColor c = QColorDialog::getColor(plateColor_, this, "Plate colour");
+            if (c.isValid()) {
+                plateColor_ = c;
+                plateNone_->setChecked(false);
+                paintSwatch();
+            }
+        });
+        connect(plateNone_, &QCheckBox::toggled, this, [this] { paintSwatch(); });
+        connect(undoBtn_, &QPushButton::clicked, this, [this] {
+            if (!marks_.isEmpty())
+                marks_.removeLast();
+            rebuild();
+        });
+        connect(doneBtn_, &QPushButton::clicked, this, [this] {
+            if (save())
+                accept();
+        });
+        connect(cancelBtn_, &QPushButton::clicked, this, &QDialog::reject);
+    }
+
+    void setStyle(const QString &font, const QString &color, const QString &bg, double alpha)
+    {
+        if (!font.isEmpty()) {
+            font_ = font;
+            const int i = fontCombo_->findData(font);
+            if (i >= 0)
+                fontCombo_->setCurrentIndex(i);
+        }
+        if (QColor(color).isValid())
+            textColor_ = QColor(color);
+        if (!bg.isEmpty() && bg != "none") {
+            plateColor_ = QColor(bg);
+            plateNone_->setChecked(false);
+        } else if (bg == "none") {
+            plateNone_->setChecked(true);
+        }
+        if (alpha > 0)
+            alpha_ = alpha;
+        paintSwatch();
+    }
+
+    void addArrow(QPointF a, QPointF b)
+    {
+        AnnMark m;
+        m.arrow = true;
+        m.a = norm(a);
+        m.b = norm(b);
+        m.color = textColor_.name();
+        m.font = font_;
+        marks_ << m;
+        rebuild();
+    }
+
+    void addLabel(const QString &text, QPointF at)
+    {
+        if (text.trimmed().isEmpty())
+            return;
+        AnnMark m;
+        m.arrow = false;
+        m.a = norm(at);
+        m.text = text;
+        m.font = font_;
+        m.color = textColor_.name();
+        m.bg = plateNone_->isChecked() ? QString() : plateColor_.name();
+        m.alpha = alpha_;
+        m.size = size_;
+        marks_ << m;
+        rebuild();
+    }
+
+    int markCount() const { return marks_.size(); }
+
+    QSize imageSize() const { return image_.size(); }
+
+    void saveNow() { save(); }
+
+    void loadExisting()
+    {
+        if (!sidecarPath || framePath_.isEmpty())
+            return;
+        const QString path = sidecarPath(framePath_);
+        QFile fh(path);
+        if (!fh.open(QIODevice::ReadOnly))
+            return;
+        const QJsonObject root = QJsonDocument::fromJson(fh.readAll()).object();
+        for (const QJsonValue &v : root.value("arrows").toArray()) {
+            const QJsonObject o = v.toObject();
+            const QJsonArray from = o.value("from").toArray();
+            const QJsonArray to = o.value("to").toArray();
+            if (from.size() < 2 || to.size() < 2)
+                continue;
+            AnnMark m;
+            m.arrow = true;
+            m.a = QPointF(from[0].toDouble(), from[1].toDouble());
+            m.b = QPointF(to[0].toDouble(), to[1].toDouble());
+            m.color = o.value("color").toString("#ff3b30");
+            marks_ << m;
+        }
+        for (const QJsonValue &v : root.value("labels").toArray()) {
+            const QJsonObject o = v.toObject();
+            const QJsonArray at = o.value("at").toArray();
+            if (at.size() < 2 || o.value("text").toString().isEmpty())
+                continue;
+            AnnMark m;
+            m.arrow = false;
+            m.a = QPointF(at[0].toDouble(), at[1].toDouble());
+            m.text = o.value("text").toString();
+            m.font = o.value("font").toString("hand");
+            m.color = o.value("color").toString("#ffffff");
+            m.bg = o.value("bg").toString();
+            m.alpha = o.value("bg_alpha").toDouble(0.85);
+            m.size = o.value("size").toDouble(0.035);
+            marks_ << m;
+        }
+        rebuild();
+    }
+
+    void fit()
+    {
+        if (view_ && scene_)
+            view_->fitInView(scene_->sceneRect(), Qt::KeepAspectRatio);
+    }
+
+protected:
+    void showEvent(QShowEvent *ev) override
+    {
+        QDialog::showEvent(ev);
+        fit();
+    }
+
+private:
+    QPointF norm(QPointF scenePt) const
+    {
+        const double w = qMax(1, image_.width());
+        const double h = qMax(1, image_.height());
+        return QPointF(qBound(0.0, scenePt.x() / w, 1.0), qBound(0.0, scenePt.y() / h, 1.0));
+    }
+
+    void setTool(bool arrow)
+    {
+        arrowBtn_->setChecked(arrow);
+        textBtn_->setChecked(!arrow);
+        arrowTool_ = arrow;
+    }
+
+    void paintSwatch()
+    {
+        textColorBtn_->setStyleSheet(
+            QString("QPushButton { background: %1; color: %2; border-radius: 4px; "
+                    "padding: 0 8px; border: 1px solid palette(mid); }")
+                .arg(textColor_.name(),
+                     textColor_.lightnessF() > 0.6 ? "#000000" : "#ffffff"));
+        plateBtn_->setStyleSheet(
+            plateNone_->isChecked()
+                ? QString("QPushButton { border-radius: 4px; padding: 0 8px; "
+                          "border: 1px dashed palette(mid); color: palette(mid); }")
+                : QString("QPushButton { background: %1; color: %2; border-radius: 4px; "
+                          "padding: 0 8px; border: 1px solid palette(mid); }")
+                      .arg(plateColor_.name(),
+                           plateColor_.lightnessF() > 0.6 ? "#000000" : "#ffffff"));
+    }
+
+    void pointAt(QPointF scene, bool released)
+    {
+        if (arrowTool_) {
+            if (!released) {
+                arrowStart_ = scene;
+                dragging_ = true;
+                return;
+            }
+            if (!dragging_)
+                return;
+            dragging_ = false;
+            if ((scene - arrowStart_).manhattanLength() > image_.width() * 0.01)
+                addArrow(arrowStart_, scene);
+            return;
+        }
+        // Text: the click names the spot, then the words are typed once.
+        bool ok = false;
+        const QString text = QInputDialog::getText(this, "Label", "Text on the slide:",
+                                                   QLineEdit::Normal, lastText_, &ok);
+        if (ok && !text.trimmed().isEmpty()) {
+            lastText_ = text;
+            addLabel(text, scene);
+        }
+    }
+
+    double scaleOf() const { return qMax(1, image_.width()); }
+
+    void rebuild()
+    {
+        // Clear everything but the picture, then draw the marks in order.
+        const QList<QGraphicsItem *> items = scene_->items();
+        for (QGraphicsItem *it : items)
+            if (it->type() == QGraphicsLineItem::Type || it->type() == QGraphicsPolygonItem::Type
+                || it->type() == QGraphicsSimpleTextItem::Type
+                || it->type() == QGraphicsRectItem::Type)
+                delete it;
+        const double W = image_.width();
+        const double H = image_.height();
+        for (const AnnMark &m : marks_) {
+            if (m.arrow) {
+                const QPointF a(m.a.x() * W, m.a.y() * H);
+                const QPointF b(m.b.x() * W, m.b.y() * H);
+                const double width = qMax(2.0, 0.0045 * W);
+                const double head = qMax(9.0, 0.017 * W);
+                const double ang = std::atan2(b.y() - a.y(), b.x() - a.x());
+                const QPointF shaftEnd(b.x() - head * 0.8 * std::cos(ang),
+                                       b.y() - head * 0.8 * std::sin(ang));
+                auto *line = scene_->addLine(QLineF(a, shaftEnd), QPen(QColor(m.color), width,
+                                                                      Qt::SolidLine,
+                                                                      Qt::RoundCap));
+                line->setZValue(10);
+                QPolygonF headPoly;
+                headPoly << b
+                         << QPointF(b.x() - head * std::cos(ang - 0.42),
+                                    b.y() - head * std::sin(ang - 0.42))
+                         << QPointF(b.x() - head * std::cos(ang + 0.42),
+                                    b.y() - head * std::sin(ang + 0.42));
+                auto *poly = scene_->addPolygon(headPoly, QPen(Qt::NoPen), QBrush(QColor(m.color)));
+                poly->setZValue(10);
+                continue;
+            }
+            QFont f;
+            const QString family = dlFontFamily(m.font);
+            if (!family.isEmpty())
+                f.setFamily(family);
+            f.setPixelSize(qMax(10, int(std::round(m.size * W))));
+            auto *textItem = scene_->addSimpleText(m.text, f);
+            textItem->setBrush(QColor(m.color));
+            textItem->setZValue(12);
+            const QRectF tb = textItem->boundingRect();
+            const double padx = std::round(m.size * W * 0.45);
+            const double pady = std::round(m.size * W * 0.26);
+            const QPointF topLeft(m.a.x() * W, m.a.y() * H);
+            if (!m.bg.isEmpty()) {
+                auto *plate = scene_->addRect(
+                    QRectF(topLeft, QSizeF(tb.width() + padx, tb.height() + pady)),
+                    QPen(Qt::NoPen),
+                    QBrush(QColor(m.bg)));
+                plate->setOpacity(qBound(0.0, m.alpha, 1.0));
+                plate->setZValue(11);
+            }
+            textItem->setPos(topLeft + QPointF(padx / 2, pady / 2));
+        }
+        update();
+    }
+
+    QString framePath_;
+    QPixmap image_;
+    QGraphicsScene *scene_ = nullptr;
+    AnnView *view_ = nullptr;
+    QPushButton *arrowBtn_ = nullptr, *textBtn_ = nullptr;
+    QComboBox *fontCombo_ = nullptr;
+    QPushButton *textColorBtn_ = nullptr, *plateBtn_ = nullptr;
+    QCheckBox *plateNone_ = nullptr;
+    QPushButton *undoBtn_ = nullptr, *doneBtn_ = nullptr, *cancelBtn_ = nullptr;
+    QList<AnnMark> marks_;
+    bool arrowTool_ = false;
+    bool dragging_ = false;
+    QPointF arrowStart_;
+    QString font_ = "hand";
+    QColor textColor_{"#ff3b30"};
+    QColor plateColor_{"#1b1b1f"};
+    double alpha_ = 0.85;
+    double size_ = 0.035;
+    QString lastText_;
+
+    bool save()
+    {
+        if (!sidecarPath)
+            return true;
+        const QString path = sidecarPath(framePath_);
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QJsonObject root;
+        root.insert("v", 1);
+        root.insert("frame", QFileInfo(framePath_).fileName());
+        QJsonArray arrows, labels;
+        for (const AnnMark &m : marks_) {
+            if (m.arrow) {
+                QJsonObject o;
+                o.insert("from", QJsonArray{m.a.x(), m.a.y()});
+                o.insert("to", QJsonArray{m.b.x(), m.b.y()});
+                o.insert("color", m.color.isEmpty() ? QString("#ff3b30") : m.color);
+                arrows.append(o);
+            } else {
+                QJsonObject o;
+                o.insert("text", m.text);
+                o.insert("at", QJsonArray{m.a.x(), m.a.y()});
+                o.insert("color", m.color);
+                if (!m.bg.isEmpty()) {
+                    o.insert("bg", m.bg);
+                    o.insert("bg_alpha", m.alpha);
+                }
+                o.insert("font", m.font);
+                o.insert("size", m.size);
+                labels.append(o);
+            }
+        }
+        root.insert("arrows", arrows);
+        root.insert("labels", labels);
+        QSaveFile fh(path);
+        if (!fh.open(QIODevice::WriteOnly))
+            return false;
+        fh.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+        return fh.commit();
+    }
 };
 
 class MainWindow : public QMainWindow
@@ -2150,6 +2653,7 @@ public:
                 }
             }
         };
+        film_->onCurrent = [this] { syncSlideRow(); };
         film_->onRemove = [this](const QString &path) {
             for (int i = 0; i < framesList_->count(); ++i) {
                 auto *it = framesList_->item(i);
@@ -2211,6 +2715,33 @@ public:
         noteRow_->setVisible(false);
         previewLay->addWidget(noteRow_);
 
+        // One sentence per slide, under the strip: the picture gets a cue for later,
+        // and the note gets prose in the reader's own words.
+        slideRow_ = new QWidget(this);
+        auto *slideLay = new QHBoxLayout(slideRow_);
+        slideLay->setContentsMargins(0, 0, 0, 0);
+        slideLay->setSpacing(6);
+        slideLabel_ = new QLabel("Slide 1 of 2", slideRow_);
+        slideLabel_->setStyleSheet("color: palette(mid);");
+        slideSentence_ = new QLineEdit(slideRow_);
+        slideSentence_->setFixedHeight(24);
+        slideSentence_->setPlaceholderText(
+            "One sentence for this slide — it lands under the picture in the note");
+        annotateBtn_ = new QPushButton("Annotate…", slideRow_);
+        annotateBtn_->setFixedHeight(24);
+        annotateBtn_->setStyleSheet(cueStyle());
+        annotateBtn_->setToolTip("Arrow or text on this slide (A)");
+        paragraphBtn_ = new QPushButton("Paragraph…", slideRow_);
+        paragraphBtn_->setFixedHeight(24);
+        paragraphBtn_->setStyleSheet(cueStyle());
+        paragraphBtn_->setToolTip("The paragraph that opens the note");
+        slideLay->addWidget(slideLabel_, 0);
+        slideLay->addWidget(slideSentence_, 1);
+        slideLay->addWidget(annotateBtn_, 0);
+        slideLay->addWidget(paragraphBtn_, 0);
+        slideRow_->setVisible(false);
+        previewLay->addWidget(slideRow_);
+
         connect(cropBtn_, &QPushButton::toggled, this, [this](bool on) {
             preview_->setCropMode(on);
             cropRow_->setVisible(on);
@@ -2226,6 +2757,17 @@ public:
         });
         connect(createNoteBtn_, &QPushButton::clicked, this, [this] { createNote(); });
         connect(clearSetBtn_, &QPushButton::clicked, this, [this] { clearSet(); });
+        connect(annotateBtn_, &QPushButton::clicked, this, [this] { annotateCurrent(); });
+        connect(paragraphBtn_, &QPushButton::clicked, this, [this] { editParagraph(); });
+        connect(slideSentence_, &QLineEdit::textEdited, this, [this](const QString &t) {
+            if (updatingSlide_)
+                return;
+            const QString path = film_->paths().value(film_->current());
+            if (path.isEmpty())
+                return;
+            sentences_.insert(path, t);
+            saveSentence(path, t);
+        });
         connect(suggestBtn_, &QPushButton::clicked, this, [this] { suggestFrames(); });
 
         connect(prevBtn_, &QPushButton::clicked, this, [this] { stepFrame(-1); });
@@ -2448,6 +2990,53 @@ public:
                     }
                     else if (cmd.startsWith("crop-save\t")) saveCrop(cmd.mid(10) == "copy");
                     else if (cmd.startsWith("edit-mode\t")) editBtn_->setChecked(cmd.mid(10).toInt() != 0);
+                    // Probes for the annotate window and the sentence field: a modal
+                    // dialog and a focused line edit are both awkward to drive with
+                    // synthetic clicks, so the same calls are reachable from a shell.
+                    else if (cmd.startsWith("sentence\t")) {
+                        const QString t = cmd.mid(9);
+                        const QString p = film_->paths().value(film_->current());
+                        if (!p.isEmpty()) {
+                            sentences_.insert(p, t);
+                            saveSentence(p, t);
+                            syncSlideRow();
+                        }
+                    }
+                    else if (cmd.startsWith("paragraph\t")) {
+                        noteParagraph_ = cmd.mid(10).trimmed();
+                        if (paragraphBtn_)
+                            paragraphBtn_->setText(noteParagraph_.isEmpty() ? "Paragraph…"
+                                                                           : "Paragraph \u2022");
+                    }
+                    else if (cmd == "annotate-open") annotateCurrent();
+                    else if (cmd.startsWith("annotate-style\t") && annotateWin_) {
+                        const QStringList f = cmd.mid(15).split(",");
+                        annotateWin_->setStyle(f.value(0), f.value(1), f.value(2),
+                                               f.size() > 3 ? f[3].toDouble() : 0.0);
+                    }
+                    else if (cmd.startsWith("annotate-arrow\t") && annotateWin_) {
+                        const QStringList f = cmd.mid(15).split(",");
+                        if (f.size() >= 4) {
+                            // the probe speaks in fractions; the window works in pixels
+                            const QSize sz = annotateWin_->imageSize();
+                            annotateWin_->addArrow(
+                                QPointF(f[0].toDouble() * sz.width(), f[1].toDouble() * sz.height()),
+                                QPointF(f[2].toDouble() * sz.width(), f[3].toDouble() * sz.height()));
+                        }
+                    }
+                    else if (cmd.startsWith("annotate-text\t") && annotateWin_) {
+                        const QString rest = cmd.mid(14);
+                        const int c1 = rest.indexOf(',');
+                        const int c2 = rest.indexOf(',', c1 + 1);
+                        if (c1 > 0 && c2 > c1) {
+                            const QSize sz = annotateWin_->imageSize();
+                            annotateWin_->addLabel(rest.mid(c2 + 1),
+                                                   QPointF(rest.left(c1).toDouble() * sz.width(),
+                                                           rest.mid(c1 + 1, c2 - c1 - 1).toDouble()
+                                                               * sz.height()));
+                        }
+                    }
+                    else if (cmd == "annotate-save" && annotateWin_) annotateWin_->saveNow();
                     else if (cmd.startsWith("edit-delete\t"))
                         deleteSelectedFramesNow(cmd.mid(12) == "purge");
                     else if (cmd.startsWith("crop-drag\t")) {
@@ -3941,6 +4530,10 @@ private:
         const bool plural = ordered.size() >= 2;
         film_->setVisible(plural);
         noteRow_->setVisible(plural);
+        if (plural)
+            syncSlideRow();
+        else if (slideRow_)
+            slideRow_->setVisible(false);
         createNoteBtn_->setEnabled(plural && !noteTitle_->text().trimmed().isEmpty());
 
         if (plural) {
@@ -3976,22 +4569,174 @@ private:
                                                              : framesTitleBase_);
     }
 
+
+    // ---- slides, sentences and their marks ---------------------------------
+    // A sidecar lives beside the notes, not beside the frames: frames rotate out, the
+    // note keeps what was said about them.
+    QString sidecarDir() const { return notesDir() + "/annotations"; }
+
+    QString sidecarPathFor(const QString &frame) const
+    {
+        return sidecarDir() + "/" + QFileInfo(frame).completeBaseName() + ".json";
+    }
+
+    void saveSentence(const QString &frame, const QString &text)
+    {
+        const QString path = sidecarPathFor(frame);
+        QJsonObject root;
+        QFile in(path);
+        if (in.open(QIODevice::ReadOnly))
+            root = QJsonDocument::fromJson(in.readAll()).object();
+        in.close();
+        if (text.trimmed().isEmpty())
+            root.remove("sentence");
+        else
+            root.insert("sentence", text);
+        // Nothing left to say about this frame: the file should not linger.
+        if (root.isEmpty() || (root.size() == 1 && root.contains("frame"))) {
+            QFile::remove(path);
+            return;
+        }
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly))
+            return;
+        if (!root.contains("frame"))
+            root.insert("frame", QFileInfo(frame).fileName());
+        out.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+        out.commit();
+    }
+
+    QString loadSentence(const QString &frame) const
+    {
+        QFile in(sidecarPathFor(frame));
+        if (!in.open(QIODevice::ReadOnly))
+            return {};
+        return QJsonDocument::fromJson(in.readAll()).object().value("sentence").toString();
+    }
+
+    void syncSlideRow()
+    {
+        const QStringList paths = film_->paths();
+        if (paths.isEmpty() || !slideRow_) {
+            if (slideRow_)
+                slideRow_->setVisible(false);
+            return;
+        }
+        const int i = qBound(0, film_->current(), int(paths.size()) - 1);
+        const QString path = paths.at(i);
+        if (!sentences_.contains(path))
+            sentences_.insert(path, loadSentence(path));
+        updatingSlide_ = true;
+        slideLabel_->setText(QString("Slide %1 of %2").arg(i + 1).arg(paths.size()));
+        slideSentence_->setText(sentences_.value(path));
+        slideSentence_->setPlaceholderText(
+            QString("One sentence for slide %1 — it lands under the picture in the note").arg(i + 1));
+        updatingSlide_ = false;
+        slideRow_->setVisible(true);
+    }
+
+    void annotateCurrent()
+    {
+        const QString path = film_->paths().value(film_->current());
+        if (path.isEmpty())
+            pathIsEmptyWarn();
+        if (path.isEmpty())
+            return;
+        if (annotateWin_) {
+            annotateWin_->raise();
+            annotateWin_->activateWindow();
+            return;
+        }
+        auto *w = new AnnotateWindow(path, this);
+        w->sidecarPath = [this](const QString &f) { return sidecarPathFor(f); };
+        w->setAttribute(Qt::WA_DeleteOnClose);
+        annotateWin_ = w;
+        w->loadExisting();
+        w->show();
+        w->raise();
+        w->activateWindow();
+    }
+
+    void pathIsEmptyWarn()
+    {
+        statusBar()->showMessage("pick a slide in the strip first", 4000);
+    }
+
+    void editParagraph()
+    {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Paragraph for the note");
+        dlg.resize(620, 300);
+        auto *lay = new QVBoxLayout(&dlg);
+        auto *hint = new QLabel("This opens the page, above the first slide.", &dlg);
+        hint->setStyleSheet("color: palette(mid);");
+        auto *edit = new QPlainTextEdit(noteParagraph_, &dlg);
+        edit->setPlaceholderText("What this session was about, in a few lines");
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+        lay->addWidget(hint);
+        lay->addWidget(edit, 1);
+        lay->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        if (dlg.exec() == QDialog::Accepted) {
+            noteParagraph_ = edit->toPlainText().trimmed();
+            if (paragraphBtn_)
+                paragraphBtn_->setText(noteParagraph_.isEmpty() ? "Paragraph…"
+                                                               : "Paragraph \u2022");
+        }
+    }
+
+    QString writeManifest(const QStringList &picked) const
+    {
+        QJsonObject man;
+        man.insert("title", noteTitle_->text().trimmed());
+        man.insert("day", dayCombo_ ? dayCombo_->currentData().toString() : QString());
+        man.insert("out", notesDir());
+        man.insert("annotations", sidecarDir());
+        man.insert("link_style", configValue("note_link_style", "wiki"));
+        man.insert("copy_mode", configValue("note_copy_mode", "downscaled"));
+        man.insert("max_width", configInt("note_max_width", 1280));
+        man.insert("quality", configInt("note_quality", 75));
+        if (!noteParagraph_.isEmpty())
+            man.insert("paragraph", noteParagraph_);
+        QJsonArray slides;
+        for (const QString &path : picked) {
+            QJsonObject s;
+            s.insert("frame", path);
+            const QString sentence = sentences_.value(path, loadSentence(path));
+            if (!sentence.trimmed().isEmpty())
+                s.insert("sentence", sentence);
+            slides.append(s);
+        }
+        man.insert("slides", slides);
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        QDir().mkpath(dir);
+        const QString path = dir + "/note-manifest.json";
+        QSaveFile fh(path);
+        if (!fh.open(QIODevice::WriteOnly))
+            return {};
+        fh.write(QJsonDocument(man).toJson(QJsonDocument::Indented));
+        if (!fh.commit())
+            return {};
+        return path;
+    }
+
     void createNote()
     {
         const QStringList picked = film_->paths();
         const QString title = noteTitle_->text().trimmed();
         if (picked.size() < 2 || title.isEmpty())
             return;
-        const QString day = dayCombo_ ? dayCombo_->currentData().toString() : QString();
-        QStringList args{"bundle", "--title", title, "--frames", picked.join(","),
-                         "--out", notesDir(), "--link-style",
-                         configValue("note_link_style", "wiki"), "--copy-mode",
-                         configValue("note_copy_mode", "downscaled"),
-                         "--max-width", QString::number(configInt("note_max_width", 1280)),
-                         "--quality", QString::number(configInt("note_quality", 75))};
-        if (!day.isEmpty()) {
-            args << "--day" << day;
+        // The page is handed over in one file: order, sentences, paragraph and the
+        // settings that shape the copies. The panel keeps no other knowledge of the
+        // note format.
+        const QString manifest = writeManifest(picked);
+        if (manifest.isEmpty()) {
+            statusBar()->showMessage("create note: the manifest could not be written", 6000);
+            return;
         }
+        QStringList args{"bundle", "--manifest", manifest};
         QProcess proc;
         proc.start("daylapse-index", args);
         if (!proc.waitForFinished(30000)) {
@@ -4862,6 +5607,15 @@ private:
     QLineEdit *noteTitle_ = nullptr;
     QPushButton *suggestBtn_ = nullptr;
     QPushButton *createNoteBtn_ = nullptr;
+    QWidget *slideRow_ = nullptr;
+    QLabel *slideLabel_ = nullptr;
+    QLineEdit *slideSentence_ = nullptr;
+    QPushButton *annotateBtn_ = nullptr;
+    QPushButton *paragraphBtn_ = nullptr;
+    QString noteParagraph_;
+    QHash<QString, QString> sentences_;
+    bool updatingSlide_ = false;
+    QPointer<AnnotateWindow> annotateWin_;
     QPushButton *clearSetBtn_ = nullptr;
     QPushButton *cropBtn_ = nullptr;
     QWidget *cropRow_ = nullptr;

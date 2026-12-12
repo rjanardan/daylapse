@@ -652,6 +652,97 @@ Sizing rules:
 Editing a row's text: double-click opens a `QLineEdit` in place; Enter or leaving
 saves, `Esc` cancels, an empty field restores the automatic title. `Ctrl+S` commits.
 
+### 8.4a Annotating a slide and writing its sentence
+
+A set of frames is a page, and a page is more than pictures: each slide can carry a
+sentence in the reader's words, and each picture can carry a mark that points at the thing
+the sentence is about. Both are captured *while the day is fresh*, in the same pass that
+chose the frames, because that is the only moment the context still exists.
+
+**Where the words go.** Two places, deliberately:
+
+| Text | Lives in | Appears in the note as |
+|---|---|---|
+| the slide's sentence | the sidecar (`sentence`) | prose directly under the picture |
+| the note's paragraph | the panel's `noteParagraph_`, then the manifest | the line that opens the page, above the first slide |
+| a label on the picture | the sidecar (`labels[].text`) | drawn into the composite image |
+
+A sentence is prose you will edit, search and link, so it stays markdown. A two-word label
+belongs to a point on the picture, so it is burned into the picture with its plate. That is
+the whole rule for deciding which side of the line something falls on.
+
+**The sidecar.** One JSON per frame, at `<notes_dir>/annotations/<frame-basename>.json` —
+beside the notes rather than the frames, because frames rotate out and the note keeps what
+was said about them.
+
+```json
+{
+  "v": 1,
+  "frame": "20261211-090000.jpg",
+  "sentence": "The dedupe layer sits below the write cache.",
+  "arrows": [{ "from": [0.10, 0.72], "to": [0.44, 0.30], "color": "#ff3b30" }],
+  "labels": [{ "text": "Dedupe sits below the cache", "at": [0.46, 0.26],
+               "color": "#ffffff", "bg": "#1b1b1f", "bg_alpha": 0.88,
+               "font": "hand", "size": 0.035 }]
+}
+```
+
+Every coordinate is a fraction of the picture (0–1), and `size` is a fraction of its width,
+so the same file draws correctly at 1600 in the panel and at 1280 in the note. `bg` may be
+absent for writing straight on the slide. Unknown keys are ignored; a missing file simply
+means "no marks".
+
+**The editor.** `Annotate…` on the slide row opens a window over the whole slide, as the crop
+window already did — a modal, screen-sized `QGraphicsView` with the picture fitted and the
+wheel zooming. Two primitives only: an **arrow** (drag from the label to the thing) and a
+**label** (click the spot, then type). Both take the current ink colour; labels also take a
+plate colour or `no plate`, and one of three faces. `Undo` removes the last mark, `Done`
+writes the sidecar, `Cancel` and `Esc` leave the file untouched. Marks are re-loaded from the
+sidecar when the window opens, so a slide can be annotated again later.
+
+The colour used by arrows is the same ink the text uses — one swatch, one meaning. Defaults
+are red ink and a near-black plate, which stay readable on white slides and on busy ones.
+
+**The fonts travel with the repository.** `assets/fonts/` holds `PatrickHand-Regular.ttf`
+(`hand`) and `IndieFlower-Regular.ttf` (`script`), both OFL; `make install` copies them, with
+the licence, to `$(PREFIX)/share/daylapse/fonts`. `sans` is the system face. The panel loads
+them with `QFontDatabase::addApplicationFont` and the renderer with
+`ImageFont.truetype` — **both from the same file**, because a face resolved by name renders
+differently on another machine and the note would stop matching what was placed. Lookup order,
+in both programs: `DAYLAPSE_FONTS`, `~/.local/share/daylapse/fonts`,
+`<exe>/../share/daylapse/fonts`, `<repo>/assets/fonts`.
+
+**How a mark becomes a picture.** `bundle` opens the original frame, opens the sidecar, and
+draws onto a copy with Pillow at the note's width: arrow shaft plus head (head 1.7 % of width,
+shaft 0.45 %, shortened by 0.8 head so the tip reads as one stroke), then each label — plate
+first, then text measured with `multiline_textbbox` so the plate hugs the glyphs. The result is
+written as **PNG** (text stays crisp), while unmarked slides keep the JPEG the copy settings
+produce. If Pillow is missing or the render fails, the page is still written with a plain copy
+and a line on stderr — a note is never lost to a drawing.
+
+**The handover.** `Create note` writes one manifest and calls
+`daylapse-index bundle --manifest <file>`:
+
+```json
+{ "title": "...", "day": "2026-12-11", "out": "~/Videos/daylapse/notes",
+  "annotations": ".../notes/annotations", "link_style": "wiki",
+  "copy_mode": "downscaled", "max_width": 1280, "quality": 75,
+  "paragraph": "...", "slides": [{ "frame": "/abs/a.jpg", "sentence": "..." }] }
+```
+
+The panel knows nothing else about the note format; the indexer learns nothing about Qt. That
+boundary is what lets either side be replaced.
+
+**What it deliberately does not do.** No circles, underlines, freehand or text boxes; no
+moving or editing a mark after it is placed (undo and redraw); no annotations in the collage
+or the video; no editing a note's slides after the page exists. If a mark needs to move, the
+sidecar is text and the page can be rebuilt.
+
+**Parity caveat.** Qt draws the marks while you work, Pillow draws them again at note time.
+The geometry formulas are identical, but text metrics differ by a pixel or two, so the plate
+in the window can sit fractionally tighter than in the note. The note is the artifact; the
+window is a faithful preview.
+
 ### 8.5 Preview pane
 
 Title row: `Preview` on the left, `− / Fit / +` on the right, then the frame, then a

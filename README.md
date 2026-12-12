@@ -112,6 +112,39 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## Annotating a slide and writing its sentence
+
+Select frames as usual. Under the strip, a row appears for the **current slide**:
+
+```
+Slide 2 of 4   [ one sentence for this slide … ]   [ Annotate… ]   [ Paragraph… ]
+```
+
+- **The sentence** lands directly under the picture in the note. Blank slides keep the `- `
+  line, so you can still write later.
+- **Paragraph…** opens the note: a few lines at the top, above the first slide.
+- **Annotate…** opens the slide in a window over the whole screen, with the wheel to zoom.
+
+In the annotate window:
+
+| Control | What it does |
+|---|---|
+| **↗ Arrow** | drag from where the label will sit to the thing it points at |
+| **T** | click the spot, then type the label |
+| **Hand / Script / Sans** | handwriting, a second hand, or the plain UI face |
+| **Text** | colour of the ink — used by arrows too |
+| **Plate** / **no plate** | a filled plate behind the writing, or write straight on the slide |
+| **↶ Undo** | remove the last mark |
+| **Done** / **Cancel** | save, or leave the file untouched (`Esc` cancels) |
+
+Marks are stored as data in `<notes dir>/annotations/<frame>.json`, so nothing is drawn on
+the archive frame, a mark can be undone, and the note is rendered fresh from the original. One
+slide can carry as many arrows and labels as it needs.
+
+Two faces, `hand` and `script`, ship in `assets/fonts/` under the OFL licence, and
+`make install` puts them in `~/.local/share/daylapse/fonts` so the panel and the note renderer
+draw the same glyphs.
+
 ## Deleting frames
 
 Press **Edit** on the frames header. Every row grows a **checkbox**, and ticking boxes is how

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -1143,6 +1144,135 @@ def cmd_slot(args) -> int:
 
 
 
+
+# ---- annotations -----------------------------------------------------------
+# A slide's marks are data: arrows and labels in fractions of the image, plus the
+# sentence the reader typed under it. The note's picture is made from the original
+# and this file at note time, so the archive frame is never written to and the
+# annotations can be corrected later. See SPEC.md, "annotations".
+FONT_FILES = {"hand": "PatrickHand-Regular.ttf", "script": "IndieFlower-Regular.ttf"}
+FONT_KEYS = ("sans", "hand", "script")
+
+
+def fonts_dir() -> str:
+    for cand in (os.environ.get("DAYLAPSE_FONTS"),
+                 os.path.join(os.path.expanduser("~/.local/share/daylapse"), "fonts"),
+                 os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
+                              "assets", "fonts")):
+        if cand and os.path.isdir(cand) and os.path.exists(os.path.join(cand, "OFL.txt")):
+            return cand
+    return ""
+
+
+def load_font(kind: str, px: int):
+    """The same files the panel loads, so the glyph placed is the glyph in the note."""
+    from PIL import ImageFont
+    name = FONT_FILES.get(kind or "sans")
+    if name:
+        path = os.path.join(fonts_dir(), name)
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, px)
+            except OSError:
+                pass
+    try:
+        return ImageFont.truetype("DejaVuSans.ttf", px)
+    except OSError:
+        return ImageFont.load_default()
+
+
+def rgb(colour, fallback=(27, 27, 31)):
+    """A hex or named colour as an RGB triple, for the plate behind a label."""
+    from PIL import ImageColor
+    try:
+        return ImageColor.getrgb(colour)[:3]
+    except (ValueError, TypeError, AttributeError):
+        return fallback
+
+
+def sidecar_for(ann_dir: str, frame: str) -> str:
+    return os.path.join(ann_dir, os.path.basename(frame).rsplit(".", 1)[0] + ".json")
+
+
+def load_sidecar(ann_dir: str, frame: str) -> dict:
+    path = sidecar_for(ann_dir, frame)
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path) as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def has_marks(ann: dict) -> bool:
+    return bool(ann.get("arrows") or ann.get("labels"))
+
+
+def render_annotated(src: str, dst: str, ann: dict, max_width: int) -> None:
+    """Draw the marks onto a copy of the frame, at the note's width."""
+    from PIL import Image, ImageDraw
+    im = Image.open(src).convert("RGBA")
+    if max_width and im.width > max_width:
+        im = im.resize((max_width, round(im.height * max_width / im.width)), Image.LANCZOS)
+    W, H = im.size
+    layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
+    for a in ann.get("arrows", []):
+        try:
+            ax, ay = float(a["from"][0]) * W, float(a["from"][1]) * H
+            bx, by = float(a["to"][0]) * W, float(a["to"][1]) * H
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        col = a.get("color") or "#ff3b30"
+        w = max(2, round(0.0045 * W))
+        head = max(9, round(0.017 * W))
+        ang = math.atan2(by - ay, bx - ax)
+        # the shaft stops short of the tip so the head reads as one stroke
+        d.line([(ax, ay), (bx - head * 0.8 * math.cos(ang),
+                           by - head * 0.8 * math.sin(ang))], fill=col, width=w)
+        d.polygon([(bx, by),
+                   (bx - head * math.cos(ang - 0.42), by - head * math.sin(ang - 0.42)),
+                   (bx - head * math.cos(ang + 0.42), by - head * math.sin(ang + 0.42))],
+                  fill=col)
+
+    for lab in ann.get("labels", []):
+        text = (lab.get("text") or "").strip()
+        if not text:
+            continue
+        size = max(10, round(float(lab.get("size", 0.035)) * W))
+        font = load_font(lab.get("font", "sans"), size)
+        # Measure the block the way it will be drawn, so the plate hugs the writing
+        # instead of leaving a band of empty colour under it.
+        spacing = round(size * 0.28)
+        bbox = d.multiline_textbbox((0, 0), text, font=font, spacing=spacing)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        padx, pady = round(size * 0.45), round(size * 0.26)
+        x = float(lab["at"][0]) * W
+        y = float(lab["at"][1]) * H
+        bg = lab.get("bg")
+        # the plate is what makes writing readable on a busy slide; "none" means the
+        # reader accepted the slide as a background
+        if bg:
+            alpha = max(0, min(255, round(255 * float(lab.get("bg_alpha", 0.85)))))
+            plate = Image.new("RGBA", layer.size, (0, 0, 0, 0))
+            ImageDraw.Draw(plate).rounded_rectangle(
+                [x, y, x + tw + padx, y + th + pady],
+                radius=max(2, round(size * 0.35)), fill=rgb(bg) + (alpha,))
+            layer.alpha_composite(plate)
+            d = ImageDraw.Draw(layer)
+        d.multiline_text((x + padx / 2 - bbox[0], y + pady / 2 - bbox[1]), text,
+                         font=font, fill=lab.get("color") or "#ffffff", spacing=spacing)
+
+    out = Image.alpha_composite(im, layer).convert("RGB")
+    if dst.lower().endswith(".png"):
+        out.save(dst, "PNG", optimize=True)
+    else:
+        out.save(dst, "JPEG", quality=88)
+
+
 def cmd_bundle(args) -> int:
     """Write one markdown page from an ordered set of frames.
 
@@ -1151,6 +1281,26 @@ def cmd_bundle(args) -> int:
     Images are copied beside the page (or downscaled first) so the note survives the
     frames being rotated out, and so the folder can be dropped into a vault as-is.
     """
+    manifest = {}
+    if getattr(args, "manifest", None):
+        try:
+            with open(args.manifest) as fh:
+                manifest = json.load(fh)
+        except (OSError, ValueError) as exc:
+            print(f"unreadable manifest: {exc}", file=sys.stderr)
+            return 2
+        for key in ("title", "day", "stamp", "out", "link_style", "copy_mode",
+                    "max_width", "quality"):
+            if manifest.get(key) not in (None, ""):
+                setattr(args, key, manifest[key])
+    sentences = {s.get("frame", ""): (s.get("sentence") or "")
+                 for s in manifest.get("slides", [])}
+    paragraph = (manifest.get("paragraph") or getattr(args, "paragraph", "") or "").strip()
+    ann_dir = (manifest.get("annotations") or getattr(args, "annotations", "")
+               or os.path.join(os.path.expanduser(args.out or ""), "annotations"))
+    if manifest.get("slides"):
+        args.frames = ",".join(s.get("frame", "") for s in manifest["slides"])
+
     frames = [f.strip() for f in (args.frames or "").split(",") if f.strip()]
     if not frames:
         print("no frames given", file=sys.stderr)
@@ -1198,9 +1348,19 @@ def cmd_bundle(args) -> int:
         hhmm = name.split("-")[-1][:4] if "-" in name else ""
         hhmm = f"{hhmm[:2]}:{hhmm[2:]}" if len(hhmm) == 4 else ""
         times.append(hhmm)
-        dest_name = f"{slug}-{i:02d}-{hhmm.replace(':', '') or 'frame'}.jpg"
+        ann = load_sidecar(ann_dir, path)
+        marked = has_marks(ann)
+        ext = "png" if marked else "jpg"
+        dest_name = f"{slug}-{i:02d}-{hhmm.replace(':', '') or 'frame'}.{ext}"
         dest = os.path.join(attach, dest_name)
-        copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
+        if marked:
+            try:
+                render_annotated(path, dest, ann, args.max_width)
+            except Exception as exc:                 # keep the page, say what failed
+                print(f"annotation render failed for {name}: {exc}", file=sys.stderr)
+                copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
+        else:
+            copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
         link = f"![[{dest_name}]]" if args.link_style == "wiki" \
             else f"![](attachments/{dest_name})"
         caption = known.get(path) or ""
@@ -1208,7 +1368,11 @@ def cmd_bundle(args) -> int:
         if len(caption) > 60:
             caption = caption[:60].rsplit(" ", 1)[0] + "…"
         caption = caption or "frame"
-        blocks.append(f"## {i} · {hhmm or '?'} · {caption}\n\n{link}\n\n- \n")
+        # The reader's own sentence sits directly under the picture, in prose; the
+        # empty bullet stays only when nothing was written for this slide.
+        mine = " ".join((sentences.get(path) or "").split())
+        blocks.append(f"## {i} · {hhmm or '?'} · {caption}\n\n{link}\n\n"
+                      + (mine + "\n" if mine else "- \n"))
 
     span = ""
     filled = [t for t in times if t]
@@ -1226,7 +1390,7 @@ def cmd_bundle(args) -> int:
         "source: daylapse",
         "---",
         "",
-        f"> What I expect to remember from this session: ____",
+        (paragraph if paragraph else "> What I expect to remember from this session: ____"),
         "",
         "",
     ]
@@ -1793,8 +1957,8 @@ def main() -> int:
 
     pb = sub.add_parser("bundle",
                         help="write one markdown page from an ordered set of frames")
-    pb.add_argument("--title", required=True)
-    pb.add_argument("--frames", required=True, help="comma-separated, in page order")
+    pb.add_argument("--title", default="", help="page title; a manifest may carry it")
+    pb.add_argument("--frames", default="", help="comma-separated, in page order")
     pb.add_argument("--day")
     pb.add_argument("--out", help="where the page and attachments/ go")
     pb.add_argument("--stamp", help="YYYY-MM-DD HHMM for the file name")
@@ -1802,6 +1966,9 @@ def main() -> int:
     pb.add_argument("--copy-mode", choices=["downscaled", "original"], default="downscaled")
     pb.add_argument("--max-width", type=int, default=1280)
     pb.add_argument("--quality", type=int, default=75)
+    pb.add_argument("--manifest", help="JSON from the panel: title, paragraph, slides")
+    pb.add_argument("--paragraph", default="", help="the note's opening paragraph")
+    pb.add_argument("--annotations", default="", help="folder of per-frame sidecars")
     pb.set_defaults(func=cmd_bundle)
 
     pf = sub.add_parser("forget",
