@@ -340,13 +340,55 @@ tasks. `meta --day D --json` is the panel's data source for a day: per-frame
 
 ---
 
-### 7.0 `forget` — drop frames from the index
+### 7.7 `collage-card` — a named card of chosen slides
+
+The day collage (§7.5) is automatic: nine distinctive frames of a day. A **card** is the
+opposite: slides the reader picked, arranged, trimmed, and named, printed three per row as one
+image to recap a course or a session.
+
+```
+daylapse-index collage-card --manifest <file>
+```
+
+Manifest:
+
+```json
+{ "v": 1, "title": "Storage engine — course map", "day": "2026-12-11",
+  "grid": "auto", "width": 2400, "quality": 88,
+  "numbers": true, "captions": false, "out": "~/Videos/daylapse/collages",
+  "cells": [ { "frame": "/abs/a.jpg", "crop": [0.10, 0.08, 0.80, 0.80] },
+             { "frame": "/abs/b.jpg" } ] }
+```
+
+- **Grid**: `auto` gives the fewest rows of three that hold the slides — up to 3 → 1×3, up to
+  6 → 2×3, up to 9 → 3×3. An explicit `"RxC"` overrides it. **Any number of slides is legal**;
+  unused cells are drawn as quiet outlined panels, so a five-slide card reads as a card with one
+  space left rather than as a broken grid.
+- **Cell shape** comes from the first slide after its crop, and every picture is fitted inside
+  its cell (letterboxed, never stretched) on a `#101014` field with even gaps.
+- **`crop`** is `[x, y, w, h]` in fractions of the slide, the same convention as annotations.
+  It applies to the card only; the archive frame keeps its pixels. A whole-slide crop is stored
+  as absent, so a card that has never been trimmed carries no crop keys.
+- **`numbers`** prints 1, 2, 3 … in each cell's top-left corner, which is how "the fifth slide"
+  stays unambiguous when the strip is one-dimensional and the card is a grid.
+- **`captions`** prints each slide's time in the bottom-right corner. Off by default: a caption
+  band at 800 px per cell is three words and a fifth of the picture.
+- **Naming**: `<collages>/YYYY-MM-DD <title>.jpg`, the date taken from the manifest's `day`
+  (the slides' day, not the clock), the title slugified. An existing name gets `-2`, `-3`, so a
+  named card is never overwritten.
+- **The card is editable**: the manifest is written beside the image as `<name>.json`, so the
+  same cells, crops and switches reproduce the card at another width.
+
+Rendered with Pillow, not `montage`, because a per-cell crop is not something montage can do.
+A five-slide 2×3 card at 2400 wide measured 127 kB; a nine-slide 3×3 measured 188 kB.
+
+### 7.8 `forget` — drop frames from the index
 
 `daylapse-index forget --frames p1,p2,…` removes the rows from `frames`, the matching
 `frames_fts` search rows, and any notes attached to those frames. Files are not touched: moving
 them is the caller's decision, and in the panel that decision is a move to a trash folder.
 
-### 7.1 `bundle` — a page from a set of frames
+### 7.9 `bundle` — a page from a set of frames
 
 `daylapse-index bundle --title T --frames p1,p2,… [--day D] [--out DIR] [--link-style
 wiki|markdown] [--copy-mode downscaled|original] [--max-width 1280] [--quality 75]
@@ -375,7 +417,7 @@ One `main()` file, no headers, no moc: a handful of classes in an anonymous name
 all painted by hand. Qt6 Widgets and Qt6 Network (for the local socket only). Roughly
 3,500 lines at v1.16.5.
 
-### 7.7 The command line, with real output
+### 7.10 The command line, with real output
 
 These transcripts come from the demo archive in section 8.0, so they carry no personal
 text; the shapes are what you get on real data.
@@ -796,6 +838,40 @@ sidecar is text and the page can be rebuilt.
 The geometry formulas are identical, but text metrics differ by a pixel or two, so the plate
 in the window can sit fractionally tighter than in the note. The note is the artifact; the
 window is a faithful preview.
+
+### 8.4b Card mode — a collage of chosen slides
+
+`Collage…` in the set row turns the preview pane into the card: the strip keeps the order, the
+pane shows the grid, and the numbers in the cells name every position.
+
+```
+ Back   [ Name this card — 5 slides ]   ☑ numbers   ☐ times   [ Create collage ]
+ ┌─────────┬─────────┬─────────┐
+ │ ①       │ ②       │ ③       │     cells: 3 per row, as many rows as the set needs
+ ├─────────┼─────────┼─────────┤     click   → make that slide current in the strip
+ │ ④       │ ⑤       │ (blank) │     dbl-click → crop this cell
+ └─────────┴─────────┴─────────┘
+```
+
+- Entering the mode hides the preview widget and the transport/zoom header, which belong to the
+  single frame; the strip, the frames list and the ribbon stay live, so order and choice can
+  still change while the card is being built. Any change re-lays the grid.
+- **The grid is chosen from the count**: 1–3 slides → 1×3, 4–6 → 2×3, 7–9 → 3×3. Blank cells
+  are drawn as outlined panels. There is no fourth row by design — at 3 per row a slide is
+  already a cue, and 4×4 stops being readable.
+- **Numbering** is on by default and is the answer to "where does the fifth slide go". The
+  `times` switch prints each slide's time in its corner; it is off by default because a caption
+  band costs a fifth of the cell.
+- **Checkboxes, not buttons**: `numbers` and `times` are *states* that stay set for this card,
+  so the pane shows the result the moment they change; `Create collage` is an *action* and runs
+  once. A second click on a checkbox turns the state off again.
+- **Cropping a cell** double-clicks it and opens the crop window on that slide. The rectangle is
+  stored in fractions in the draft, not written to the archive frame, so the same slide can be
+  whole in a note and trimmed on the card. "Whole slide" removes the crop again.
+- **`Create collage`** writes `collages/YYYY-MM-DD <title>.jpg` and its `.json`, then closes the
+  set: the card is a finished object, and editing it means opening its sidecar or re-making it.
+- The day Collages pane still lists only the automatic `<day>.png`; named cards live in the same
+  folder and are opened from Files. Listing them in the pane is a known gap.
 
 ### 8.5 Preview pane
 

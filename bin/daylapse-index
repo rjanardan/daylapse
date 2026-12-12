@@ -1419,6 +1419,163 @@ def copy_frame(src, dst, mode, max_width, quality):
         shutil.copy2(src, dst)
 
 
+
+# ---- custom collages -------------------------------------------------------
+# A named card of chosen slides: rows of three, numbers telling the order, blank
+# cells allowed. Each cell may carry a crop rectangle in fractions, so a slide can be
+# trimmed for the card without the archive frame changing. Rendered with Pillow, since
+# montage cannot crop per cell, and written beside the day collages.
+def collage_grid(count: int) -> tuple[int, int]:
+    """Rows of three; the fewest that hold the slides."""
+    rows = 1 if count <= 3 else 2 if count <= 6 else 3
+    return rows, 3
+
+
+def render_collage(man: dict, out_path: str) -> None:
+    from PIL import Image, ImageDraw
+    cells = [c for c in man.get("cells", []) if c.get("frame")]
+    if not cells:
+        raise SystemExit("a collage needs at least one slide")
+    grid = str(man.get("grid") or "auto")
+    if "x" in grid:
+        rows, cols = (int(v) for v in grid.lower().split("x", 1))
+    else:
+        rows, cols = collage_grid(len(cells))
+    cols = max(1, min(3, cols))
+    rows = max(1, min(3, rows))
+    width = int(man.get("width") or 2400)
+    quality = int(man.get("quality") or 88)
+    numbers = bool(man.get("numbers", True))
+    captions = bool(man.get("captions", False))
+    gap = max(4, round(width / 300))
+    bg = (16, 16, 20)
+
+    # the card's cell shape comes from the first slide, after its crop
+    probe = cells[0]
+    with Image.open(probe["frame"]) as im:
+        im = im.convert("RGB")
+        im = apply_crop(im, probe.get("crop"))
+        if im.width > 900:
+            im = im.resize((900, round(im.height * 900 / im.width)), Image.LANCZOS)
+        ratio = im.height / max(1, im.width)
+
+    cell_w = (width - gap * (cols + 1)) // cols
+    cell_h = int(round(cell_w * ratio))
+    height = gap + rows * (cell_h + gap)
+    canvas = Image.new("RGB", (width, height), bg)
+    d = ImageDraw.Draw(canvas)
+    font = load_font("sans", max(12, round(cell_w * 0.052)))
+    cap_font = load_font("sans", max(10, round(cell_w * 0.032)))
+
+    for i in range(rows * cols):
+        x = gap + (i % cols) * (cell_w + gap)
+        y = gap + (i // cols) * (cell_h + gap)
+        if i >= len(cells):
+            # a blank cell is part of the card, not a mistake: draw it quietly
+            d.rounded_rectangle([x, y, x + cell_w, y + cell_h], radius=6,
+                                outline=(78, 78, 92), width=3)
+            continue
+        cell = cells[i]
+        try:
+            with Image.open(cell["frame"]) as im:
+                im = im.convert("RGB")
+                im = apply_crop(im, cell.get("crop"))
+                fit = im.copy()
+            fit.thumbnail((cell_w, cell_h), Image.LANCZOS)
+        except OSError:
+            continue
+        px = x + (cell_w - fit.width) // 2
+        py = y + (cell_h - fit.height) // 2
+        canvas.paste(fit, (px, py))
+        if numbers:
+            label = str(i + 1)
+            bb = d.textbbox((0, 0), label, font=font)
+            twd, tht = bb[2] - bb[0], bb[3] - bb[1]
+            pad = max(4, round(cell_w * 0.012))
+            bx, by = x + pad, y + pad
+            plate = Image.new("RGBA", (twd + 2 * pad, tht + 2 * pad), (0, 0, 0, 0))
+            ImageDraw.Draw(plate).rounded_rectangle(
+                [0, 0, plate.width - 1, plate.height - 1],
+                radius=max(3, pad), fill=(12, 12, 16, 210))
+            canvas.paste(plate, (bx, by), plate)
+            d = ImageDraw.Draw(canvas)
+            d.text((bx + pad - bb[0], by + pad - bb[1]), label, font=font,
+                   fill=(255, 255, 255))
+        if captions:
+            name = os.path.basename(cell["frame"])
+            hhmm = name.split("-")[-1][:4] if "-" in name else ""
+            stamp = f"{hhmm[:2]}:{hhmm[2:]}" if len(hhmm) == 4 else ""
+            if stamp:
+                bb = d.textbbox((0, 0), stamp, font=cap_font)
+                twd, tht = bb[2] - bb[0], bb[3] - bb[1]
+                pad = max(4, round(cell_w * 0.012))
+                bx = x + cell_w - twd - 2 * pad
+                by = y + cell_h - tht - 2 * pad
+                plate = Image.new("RGBA", (twd + 2 * pad, tht + 2 * pad), (0, 0, 0, 0))
+                ImageDraw.Draw(plate).rounded_rectangle(
+                    [0, 0, plate.width - 1, plate.height - 1],
+                    radius=max(3, pad), fill=(12, 12, 16, 200))
+                canvas.paste(plate, (bx, by), plate)
+                d = ImageDraw.Draw(canvas)
+                d.text((bx + pad - bb[0], by + pad - bb[1]), stamp, font=cap_font,
+                       fill=(235, 235, 240))
+
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    canvas.save(out_path, "JPEG", quality=max(60, min(95, quality)), subsampling=0)
+
+
+def apply_crop(im, crop):
+    """A crop rectangle in fractions, as the panel stores it."""
+    if not crop:
+        return im
+    try:
+        x, y, w, h = (float(v) for v in crop)
+    except (TypeError, ValueError):
+        return im
+    W, H = im.size
+    box = (round(x * W), round(y * H), round((x + w) * W), round((y + h) * H))
+    box = (max(0, box[0]), max(0, box[1]), min(W, box[2]), min(H, box[3]))
+    if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+        return im
+    return im.crop(box)
+
+
+def cmd_make_collage(args) -> int:
+    """A named card from chosen slides — daylapse-index collage-card --manifest f."""
+    try:
+        with open(args.manifest) as fh:
+            man = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"unreadable manifest: {exc}", file=sys.stderr)
+        return 2
+    title = (man.get("title") or "").strip()
+    if not title:
+        print("a title is needed: it names the file", file=sys.stderr)
+        return 2
+    day = man.get("day") or datetime.now().strftime("%Y-%m-%d")
+    safe = re.sub(r'[\\/:*?"<>|]+', "-", title).strip(" .-")
+    out_dir = os.path.expanduser(
+        man.get("out") or os.path.join(os.path.dirname(FRAMES_DEFAULT), "collages"))
+    base = os.path.join(out_dir, f"{day} {safe}")
+    path, n = base + ".jpg", 1
+    while os.path.exists(path):          # never overwrite a card someone named
+        n += 1
+        path = f"{base}-{n}.jpg"
+    try:
+        render_collage(man, path)
+    except Exception as exc:
+        print(f"collage failed: {exc}", file=sys.stderr)
+        return 1
+    # the card is editable later: same cells, same crops, any width
+    side = path.rsplit(".", 1)[0] + ".json"
+    with open(side, "w") as fh:
+        json.dump(man, fh, indent=2)
+    print(path)
+    print(f"  {len(man.get('cells', []))} slides, {os.path.getsize(path)} byte card",
+          file=sys.stderr)
+    return 0
+
+
 def cmd_export(args) -> int:
     """One markdown file per day: day note, notes on frames, open tasks."""
     con = db(create=os.path.exists(DB_PATH))
@@ -1919,6 +2076,11 @@ def main() -> int:
     ps.add_argument("--json", action="store_true")
     ps.add_argument("--limit", type=int, default=12)
     ps.set_defaults(func=cmd_search)
+
+    pc = sub.add_parser("collage-card",
+                        help="a named card of chosen slides (3 per row, blanks allowed)")
+    pc.add_argument("--manifest", required=True)
+    pc.set_defaults(func=cmd_make_collage)
 
     pt = sub.add_parser("stats", help="what is in the index")
     pt.add_argument("--day")

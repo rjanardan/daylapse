@@ -112,6 +112,33 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## Making a card of slides
+
+A **card** is one image holding the slides that matter, three per row — a recap of a course or a
+session that fits on one screen. Select the slides you want, then press **Collage…** in the set
+row. The preview pane becomes the grid:
+
+```
+ Back   [ Name this card ]   ☑ numbers   ☐ times   [ Create collage ]
+ ┌────────┬────────┬────────┐
+ │ ①      │ ②      │ ③      │   click  → that slide becomes current in the strip
+ ├────────┼────────┼────────┤   dbl-click → crop this cell
+ │ ④      │ ⑤      │ (blank)│
+ └────────┴────────┴────────┘
+```
+
+- **Any number of slides works.** 1–3 gives one row of three, 4–6 two rows, 7–9 three rows; cells
+  you did not fill are drawn as quiet outlines.
+- **Order is the strip's order**, left to right, top to bottom. The numbers in the corners are
+  drawn into the image, so "slide five" is unambiguous later.
+- **`numbers`** prints that order; **`times`** prints each slide's time in its corner. Both are
+  checkboxes because they are states: flip one and the grid updates, flip it again to go back.
+- **Double-click a cell to crop it.** The crop applies to the card only; the frame in the archive
+  and anything made from it stays whole.
+- **Create collage** writes `collages/YYYY-MM-DD <your title>.jpg`, with a `.json` beside it
+  holding the cells and crops so the card can be rebuilt at another width. An existing name gets
+  `-2` rather than being overwritten.
+
 ## Annotating a slide and writing its sentence
 
 Select frames as usual. Under the strip, a row appears for the **current slide**:
