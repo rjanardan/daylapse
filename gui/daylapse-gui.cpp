@@ -2055,6 +2055,12 @@ public:
             }
             rebuild();
         });
+        new QShortcut(QKeySequence("A"), this, [this] {
+            setTool(tool_ == Tool::Arrow ? Tool::Select : Tool::Arrow);
+        });
+        new QShortcut(QKeySequence("T"), this, [this] {
+            setTool(tool_ == Tool::Text ? Tool::Select : Tool::Text);
+        });
         connect(doneBtn_, &QPushButton::clicked, this, [this] {
             if (save())
                 accept();
@@ -2789,13 +2795,13 @@ protected:
                 p.drawText(box, Qt::AlignCenter, n);
             }
             if (captions_) {
-                const QString stamp = timeOf(paths_.at(i));
+                const QString stamp = stampOf(paths_.at(i));
                 if (!stamp.isEmpty()) {
                     QFont f = font();
                     f.setPixelSize(qMax(9, int(cell.width() * 0.06)));
                     p.setFont(f);
                     const QRectF box(cell.left() + 4, cell.bottom() - 20,
-                                     cell.width() * 0.20 + 8, 16);
+                                     cell.width() * 0.42 + 8, 16);
                     p.setPen(Qt::NoPen);
                     p.setBrush(QColor(12, 12, 16, 200));
                     p.drawRoundedRect(box, 3, 3);
@@ -2829,13 +2835,16 @@ private:
         const QPixmap pm = picture(paths_.value(0));
         return pm.isNull() ? 0.5625 : pm.height() / double(qMax(1, pm.width()));
     }
-    static QString timeOf(const QString &path)
+    // Date and time, matching the renderer: a card read later needs the day as well.
+    static QString stampOf(const QString &path)
     {
-        const QString name = QFileInfo(path).completeBaseName();
-        const QString tail = name.section('-', -1);
-        if (tail.size() < 4)
+        const QString name = QFileInfo(path).completeBaseName();      // 20261212-180000
+        const QStringList bits = name.split('-');
+        if (bits.size() < 2 || bits[0].size() != 8 || bits[1].size() < 4)
             return {};
-        return tail.left(2) + ":" + tail.mid(2, 2);
+        return QString("%1-%2-%3 %4:%5")
+            .arg(bits[0].left(4), bits[0].mid(4, 2), bits[0].mid(6, 2),
+                 bits[1].left(2), bits[1].mid(2, 2));
     }
     QRectF cellRect(int i) const
     {
@@ -2892,6 +2901,58 @@ public:
         // Three rows of chrome used to sit above the panes: status, transport,
         // folders. They carry eight controls between them, so they fit on one
         // line if the state text is allowed to shrink and the path becomes an icon.
+
+        // ---- menus: intent lives here, one action per row -------------------
+        auto *menus = menuBar();
+        QMenu *fileMenu = menus->addMenu("&File");
+        fileMenu->addAction("Open archive folder", this, [this] { openPath(mediaRoot()); });
+        fileMenu->addAction("Open notes folder", this, [this] {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(notesDir()));
+        });
+        fileMenu->addSeparator();
+        fileMenu->addAction("Quit", this, [] { QApplication::quit(); }, QKeySequence::Quit);
+
+        QMenu *editMenu = menus->addMenu("&Edit");
+        editMenu->addAction("Create note from selection", this, [this] {
+            if (film_->paths().size() < 2) {
+                statusBar()->showMessage("select at least two slides first", 4000);
+                return;
+            }
+            if (collageMode_)
+                leaveCollage();
+            noteTitle_->setFocus();
+        }, QKeySequence("Ctrl+N"));
+        editMenu->addAction("Create collage from selection", this, [this] { enterCollage(); },
+                            QKeySequence("Ctrl+Shift+N"));
+        editMenu->addSeparator();
+        editMenu->addAction("Delete frames…", this, [this] {
+            editBtn_->setChecked(!editBtn_->isChecked());
+        });
+        editMenu->addSeparator();
+        editMenu->addAction("Clear selection", this, [this] { clearSet(); });
+
+        QMenu *captureMenu = menus->addMenu("&Capture");
+        captureMenu->addAction("Start", this, [this] { resumeOrStart(); });
+        captureMenu->addAction("Pause", this, [this] { pause(); });
+        captureMenu->addAction("Stop", this, [this] { stop(); });
+
+        QMenu *viewMenu = menus->addMenu("&View");
+        viewMenu->addAction("Frames", this, [this] { setPane(Pane::Frames); });
+        viewMenu->addAction("Collages", this, [this] { setPane(Pane::Collages); });
+        viewMenu->addSeparator();
+        viewMenu->addAction("Zoom fit", this, [this] { openZoom("fit"); });
+        viewMenu->addAction("Zoom in", this, [this] { openZoom("in"); });
+        viewMenu->addAction("Zoom out", this, [this] { openZoom("out"); });
+
+        QMenu *helpMenu = menus->addMenu("&Help");
+        helpMenu->addAction("Keyboard shortcuts", this, [this] { showShortcuts(); });
+        helpMenu->addAction("About daylapse", this, [this] {
+            QMessageBox::about(this, "daylapse",
+                               "Screen capture, notes and cards.<br><br>"
+                               "Frames are captured every few seconds, indexed, and can be "
+                               "turned into a note or a card of chosen slides.");
+        });
+
         auto *controlRow = new QHBoxLayout;
         controlRow->setSpacing(6);
 
@@ -3306,12 +3367,6 @@ public:
         noteLay->addWidget(clearSetBtn_, 0);
         noteLay->addWidget(noteTitle_, 1);
         noteLay->addWidget(suggestBtn_, 0);
-        collageOpenBtn_ = new QPushButton("Collage…", noteRow_);
-        collageOpenBtn_->setFixedHeight(24);
-        collageOpenBtn_->setStyleSheet(cueStyle());
-        collageOpenBtn_->setToolTip("Make one card of these slides (3 per row, blanks allowed)");
-        collageOpenBtn_->setEnabled(false);
-        noteLay->addWidget(collageOpenBtn_, 0);
         noteLay->addWidget(createNoteBtn_, 0);
         noteRow_->setVisible(false);
         previewLay->addWidget(noteRow_);
@@ -3388,7 +3443,6 @@ public:
         });
         connect(createNoteBtn_, &QPushButton::clicked, this, [this] { createNote(); });
         connect(clearSetBtn_, &QPushButton::clicked, this, [this] { clearSet(); });
-        connect(collageOpenBtn_, &QPushButton::clicked, this, [this] { enterCollage(); });
         connect(collageBackBtn_, &QPushButton::clicked, this, [this] { leaveCollage(); });
         connect(collageMakeBtn_, &QPushButton::clicked, this, [this] { makeCollage(); });
         connect(collageNumbers_, &QCheckBox::toggled, this, [this](bool on) {
@@ -4721,6 +4775,19 @@ private:
             return;                 // results own the list until "Back to day"
         framesList_->setWordWrap(false);   // one line per frame; the pencil must not wrap
         const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
+
+        // The list is cleared and rebuilt every few seconds while capture runs, and a
+        // rebuild drops the selection. That is what made a five-slide set collapse to one
+        // the moment a screenshot arrived: the set lives in the list's selection.
+        QStringList keepSelected;
+        QString sameDayAs;
+        for (int i = 0; i < framesList_->count(); ++i) {
+            auto *it = framesList_->item(i);
+            if (it->isSelected())
+                keepSelected << it->data(Qt::UserRole).toString();
+            if (i == 0)
+                sameDayAs = QFileInfo(it->data(Qt::UserRole).toString()).dir().dirName();
+        }
         QDir dir(framesDir() + "/" + day);
         const auto files = dir.entryInfoList({"*.jpg"}, QDir::Files, QDir::Name);
         fetchMeta(day);
@@ -4822,7 +4889,7 @@ private:
             row = framesList_->count() - 1;
         followTail_ = (row == framesList_->count() - 1) && wasTail;
         if (row >= 0) {
-            framesList_->setCurrentRow(row);
+            setCurrentWithoutSelecting(row);
             framesList_->scrollToItem(framesList_->item(row));
         }
         if (editMode_ && !ticked.isEmpty()) {
@@ -4839,6 +4906,15 @@ private:
             updateEditRow();
         } else if (editMode_) {
             syncEditChecks();
+        }
+        if (sameDayAs == day && !keepSelected.isEmpty()) {
+            QSignalBlocker blocker(framesList_);
+            for (int i = 0; i < framesList_->count(); ++i) {
+                auto *it = framesList_->item(i);
+                if (keepSelected.contains(it->data(Qt::UserRole).toString()))
+                    it->setSelected(true);
+            }
+            updateSelectionUi();
         }
         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
             fprintf(stderr, "refresh: row %d of %d (%s)%s\n", row, framesList_->count(),
@@ -4917,6 +4993,17 @@ private:
         it->setCheckState(on ? Qt::Checked : Qt::Unchecked);
         it->setSelected(on);
         syncingEdit_ = false;
+    }
+
+
+    // A programmatic move of the cursor must not rebuild the selection: the strip's set
+    // is an extended selection, and setCurrentRow() replaces it with one row — which is
+    // how a five-slide card collapsed to one the moment a screenshot arrived.
+    void setCurrentWithoutSelecting(int row)
+    {
+        if (!framesList_ || row < 0 || row >= framesList_->count())
+            return;
+        framesList_->setCurrentItem(framesList_->item(row), QItemSelectionModel::NoUpdate);
     }
 
     void updateEditRow()
@@ -5196,14 +5283,12 @@ private:
 
         const bool plural = ordered.size() >= 2;
         film_->setVisible(plural);
-        noteRow_->setVisible(plural);
-        if (plural)
+        noteRow_->setVisible(plural && !collageMode_);
+        if (plural && !collageMode_)
             syncSlideRow();
         else if (slideRow_)
             slideRow_->setVisible(false);
         createNoteBtn_->setEnabled(plural && !noteTitle_->text().trimmed().isEmpty());
-        if (collageOpenBtn_)
-            collageOpenBtn_->setEnabled(plural);
         if (collageMode_)
             refreshCollageView();
 
@@ -5420,6 +5505,11 @@ private:
         if (proc.exitCode() == 0 && !out.isEmpty()) {
             statusBar()->showMessage("note written: " + out, 12000);
             logEvent("note " + QFileInfo(out).fileName());
+            noteTitle_->clear();
+            noteParagraph_ = QString();
+            if (paragraphBtn_)
+                paragraphBtn_->setText("Paragraph…");
+            sentences_.clear();
             clearSet();                     // the page exists; the set is finished
         } else {
             statusBar()->showMessage(QString("create note failed: %1")
@@ -5561,6 +5651,12 @@ private:
         if (proc.exitCode() == 0 && !out.isEmpty()) {
             statusBar()->showMessage("collage written: " + out, 12000);
             logEvent("collage " + QFileInfo(out).fileName());
+            // The next card starts blank: a title left in the field becomes the next
+            // card's name, and a crop left behind silently trims an unrelated slide.
+            collageTitle_->clear();
+            collageCrops_.clear();
+            collageNumbers_->setChecked(true);
+            collageCaptions_->setChecked(false);
             leaveCollage();
             clearSet();
         } else {
@@ -5568,6 +5664,27 @@ private:
                 "collage failed: "
                     + QString::fromUtf8(proc.readAllStandardError()).trimmed(), 8000);
         }
+    }
+
+    void showShortcuts()
+    {
+        QMessageBox box(this);
+        box.setWindowTitle("Keyboard shortcuts");
+        box.setTextFormat(Qt::RichText);
+        box.setText(QString(
+            "<table cellpadding=4>"
+            "<tr><td><b>Space</b></td><td>play / pause the day</td></tr>"
+            "<tr><td><b>← →</b></td><td>previous / next frame</td></tr>"
+            "<tr><td><b>Shift+← →</b></td><td>move a slide within the set</td></tr>"
+            "<tr><td><b>Ctrl+click, Shift+click</b></td><td>build a set</td></tr>"
+            "<tr><td><b>Ctrl+A</b></td><td>select every frame shown</td></tr>"
+            "<tr><td><b>Ctrl+N</b></td><td>create a note from the set</td></tr>"
+            "<tr><td><b>Ctrl+Shift+N</b></td><td>create a collage from the set</td></tr>"
+            "<tr><td><b>Esc</b></td><td>close the set, the card, or an editor</td></tr>"
+            "<tr><td><b>A / T</b></td><td>annotate: arrow / text</td></tr>"
+            "<tr><td><b>Delete</b></td><td>annotate: remove the selected mark</td></tr>"
+            "</table>"));
+        box.exec();
     }
 
     void suggestFrames()
@@ -5624,7 +5741,7 @@ private:
         if (next < 0 || next >= framesList_->count())
             return false;
         followTail_ = false;
-        framesList_->setCurrentRow(next);
+        setCurrentWithoutSelecting(next);
         // Centre the row being played: at the bottom edge it reads as a list that
         // happens to move, not as a film.
         framesList_->scrollToItem(framesList_->item(next), QAbstractItemView::PositionAtCenter);
@@ -6439,7 +6556,6 @@ private:
     QCheckBox *collageCaptions_ = nullptr;
     QPushButton *collageMakeBtn_ = nullptr;
     QPushButton *collageBackBtn_ = nullptr;
-    QPushButton *collageOpenBtn_ = nullptr;
     bool collageMode_ = false;
     QHash<QString, QRectF> collageCrops_;
     QPushButton *clearSetBtn_ = nullptr;

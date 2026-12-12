@@ -841,8 +841,10 @@ window is a faithful preview.
 
 ### 8.4b Card mode — a collage of chosen slides
 
-`Collage…` in the set row turns the preview pane into the card: the strip keeps the order, the
-pane shows the grid, and the numbers in the cells name every position.
+**Edit → Create collage from selection** (`Ctrl+Shift+N`) turns the preview pane into the card:
+the strip keeps the order, the pane shows the grid, and the numbers in the cells name every
+position. The entry is a menu item so that a set has one visible destination at a time; the card
+row's `Create collage` then belongs to the card alone.
 
 ```
  Back   [ Name this card — 5 slides ]   ☑ numbers   ☐ times   [ Create collage ]
@@ -870,6 +872,8 @@ pane shows the grid, and the numbers in the cells name every position.
   whole in a note and trimmed on the card. "Whole slide" removes the crop again.
 - **`Create collage`** writes `collages/YYYY-MM-DD <title>.jpg` and its `.json`, then closes the
   set: the card is a finished object, and editing it means opening its sidecar or re-making it.
+  The name, the crops and both switches are cleared as it closes — a name left in the field
+  silently becomes the *next* card's file name.
 - The day Collages pane still lists only the automatic `<day>.png`; named cards live in the same
   folder and are opened from Files. Listing them in the pane is a known gap.
 
@@ -1025,6 +1029,28 @@ through the socket or the tray menu ends it. The window is
 preview zoom, frames width, "no collage yet").
 
 ---
+
+## 8.0a Menus
+
+Five menus carry the intents that used to compete for room in the pane, so the pane can show
+one action at a time:
+
+| Menu | Entries |
+|---|---|
+| **File** | Open archive folder · Open notes folder · Quit |
+| **Edit** | Create note from selection (`Ctrl+N`) · Create collage from selection (`Ctrl+Shift+N`) · Delete frames… (Edit mode) · Clear selection |
+| **Capture** | Start · Pause · Stop |
+| **View** | Frames · Collages · Zoom fit / in / out |
+| **Help** | Keyboard shortcuts · About |
+
+The rule the menus make explicit: **the pane shows one action for the mode it is in.** A set of
+slides is the input to two different documents — a note and a card — and offering both entry
+buttons at once put two title fields and two Create buttons on one screen. Choosing the
+document is now a menu act; the row that follows belongs to that document alone, and entering
+card mode hides the note title, the sentence row and the preview's transport header.
+
+`Esc` is deliberately not bound to a menu action: inside the note field, the crop window and the
+annotate window it must cancel that editor first.
 
 ## 9. Panel interaction contract
 
@@ -1309,6 +1335,15 @@ the archive keeps the option, the page keeps the size.
 ---
 
 ## 13. Pitfalls already paid for
+
+**A list rebuild drops the selection.** `refreshFrames()` clears and repopulates the frames
+list every few seconds while capture runs, and a `QListWidget` rebuild discards its selection.
+The set of slides *is* that selection, so a five-slide card collapsed to one — or to none —
+whenever a screenshot arrived, which read as "the collage lost my slides". The fix has two
+halves: the selected paths are captured before the clear and re-selected after it (guarded by
+the same day and by a `QSignalBlocker`), and the cursor moves with
+`setCurrentWithoutSelecting()` rather than `setCurrentRow()`, which replaces an extended
+selection with a single row.
 
 **`padding-left` on a `QComboBox` does nothing under Breeze.** It parses, it keeps the frame,
 and the text still touches the border. Every combo in this app therefore carries two leading

@@ -112,11 +112,23 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## Menus
+
+The pane shows one action for the mode it is in, so choosing a document is a menu act:
+
+| Menu | What is there |
+|---|---|
+| **File** | open the archive or the notes folder, quit |
+| **Edit** | create a note (`Ctrl+N`) or a collage (`Ctrl+Shift+N`) from the selection; delete frames; clear the selection |
+| **Capture** | start, pause, stop |
+| **View** | frames, collages, zoom |
+| **Help** | keyboard shortcuts, about |
+
 ## Making a card of slides
 
 A **card** is one image holding the slides that matter, three per row — a recap of a course or a
-session that fits on one screen. Select the slides you want, then press **Collage…** in the set
-row. The preview pane becomes the grid:
+session that fits on one screen. Select the slides you want, then **Edit → Create collage from
+selection** (`Ctrl+Shift+N`). The preview pane becomes the grid:
 
 ```
  Back   [ Name this card ]   ☑ numbers   ☐ times   [ Create collage ]
@@ -131,7 +143,8 @@ row. The preview pane becomes the grid:
   you did not fill are drawn as quiet outlines.
 - **Order is the strip's order**, left to right, top to bottom. The numbers in the corners are
   drawn into the image, so "slide five" is unambiguous later.
-- **`numbers`** prints that order; **`times`** prints each slide's time in its corner. Both are
+- **`numbers`** prints that order; **`times`** prints each slide's **date and time** in its
+  corner — a card read later still says which day it came from. Both are
   checkboxes because they are states: flip one and the grid updates, flip it again to go back.
 - **Double-click a cell to crop it.** The crop applies to the card only; the frame in the archive
   and anything made from it stays whole.

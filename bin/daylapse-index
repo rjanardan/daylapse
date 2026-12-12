@@ -1502,9 +1502,13 @@ def render_collage(man: dict, out_path: str) -> None:
             d.text((bx + pad - bb[0], by + pad - bb[1]), label, font=font,
                    fill=(255, 255, 255))
         if captions:
+            # Date and time: a card read a week later needs to say which day it was.
             name = os.path.basename(cell["frame"])
-            hhmm = name.split("-")[-1][:4] if "-" in name else ""
-            stamp = f"{hhmm[:2]}:{hhmm[2:]}" if len(hhmm) == 4 else ""
+            bits = name.split("-")
+            stamp = ""
+            if len(bits) >= 2 and len(bits[0]) == 8 and len(bits[1]) >= 4:
+                stamp = (f"{bits[0][:4]}-{bits[0][4:6]}-{bits[0][6:8]} "
+                         f"{bits[1][:2]}:{bits[1][2:4]}")
             if stamp:
                 bb = d.textbbox((0, 0), stamp, font=cap_font)
                 twd, tht = bb[2] - bb[0], bb[3] - bb[1]
