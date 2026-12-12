@@ -119,10 +119,23 @@ The pane shows one action for the mode it is in, so choosing a document is a men
 | Menu | What is there |
 |---|---|
 | **File** | open the archive or the notes folder, quit |
-| **Edit** | create a note (`Ctrl+N`) or a collage (`Ctrl+Shift+N`) from the selection; delete frames; clear the selection |
+| **Edit** | create a note (`Ctrl+N`) or a collage (`Ctrl+Shift+N`) from the selection; delete frames; clear the selection; **Settings…** (`Ctrl+,`) |
 | **Capture** | start, pause, stop |
 | **View** | frames, collages, zoom |
 | **Help** | keyboard shortcuts, about |
+
+## Settings
+
+**Edit → Settings…** (`Ctrl+,`) holds the values that do not belong in the day-to-day chrome:
+
+| Group | Fields |
+|---|---|
+| Capture | every N seconds, frame width, archive folder |
+| Notes | notes folder, image width, image quality |
+| Collages | card width, card quality |
+
+The interval and frame width also sit on row 1, because they change during the day — both write
+the same setting, so the two never disagree. Folders are created when you save.
 
 ## Making a card of slides
 

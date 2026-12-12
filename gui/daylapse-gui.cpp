@@ -2930,6 +2930,8 @@ public:
         });
         editMenu->addSeparator();
         editMenu->addAction("Clear selection", this, [this] { clearSet(); });
+        editMenu->addSeparator();
+        editMenu->addAction("Settings…", this, [this] { openSettings(); }, QKeySequence("Ctrl+,"));
 
         QMenu *captureMenu = menus->addMenu("&Capture");
         captureMenu->addAction("Start", this, [this] { resumeOrStart(); });
@@ -3728,6 +3730,7 @@ public:
                         }
                     }
                     else if (cmd == "collage-create") makeCollage();
+                    else if (cmd == "settings-open") openSettings();
                     else if (cmd.startsWith("annotate-style\t") && annotateWin_) {
                         const QStringList f = cmd.mid(15).split(",");
                         annotateWin_->setStyle(f.value(0), f.value(1), f.value(2),
@@ -5664,6 +5667,134 @@ private:
                 "collage failed: "
                     + QString::fromUtf8(proc.readAllStandardError()).trimmed(), 8000);
         }
+    }
+
+
+    // ---- settings ----------------------------------------------------------
+    // Everything configurable lives in one dialog; the two controls people touch during
+    // the day (interval, capture width) stay on row 1 as shortcuts to the same keys.
+    void openSettings()
+    {
+        QDialog dlg(this);
+        dlg.setWindowTitle("Settings");
+        dlg.resize(560, 460);
+        auto *outer = new QVBoxLayout(&dlg);
+
+        auto *capBox = new QGroupBox("Capture", &dlg);
+        auto *capForm = new QFormLayout(capBox);
+        auto *interval = new QSpinBox(capBox);
+        interval->setRange(5, 3600);
+        interval->setSuffix(" s");
+        interval->setValue(configInt("interval", 60));
+        interval->setToolTip("Seconds between screenshots");
+        auto *width = new QComboBox(capBox);
+        addComboItem(width, "1280px", 1280);
+        addComboItem(width, "1600px", 1600);
+        addComboItem(width, "1920px", 1920);
+        addComboItem(width, "Screen", 0);
+        {
+            const int stored = configInt("width", 1600);
+            const int idx = width->findData(stored);
+            width->setCurrentIndex(idx >= 0 ? idx : 1);
+        }
+        auto *dirRow = new QWidget(capBox);
+        auto *dirLay = new QHBoxLayout(dirRow);
+        dirLay->setContentsMargins(0, 0, 0, 0);
+        auto *dirEdit = new QLineEdit(framesDir(), dirRow);
+        auto *dirPick = new QPushButton("Browse…", dirRow);
+        dirLay->addWidget(dirEdit, 1);
+        dirLay->addWidget(dirPick, 0);
+        capForm->addRow("Every", interval);
+        capForm->addRow("Frame width", width);
+        capForm->addRow("Archive folder", dirRow);
+
+        auto *noteBox = new QGroupBox("Notes", &dlg);
+        auto *noteForm = new QFormLayout(noteBox);
+        auto *notesRow = new QWidget(noteBox);
+        auto *notesLay = new QHBoxLayout(notesRow);
+        notesLay->setContentsMargins(0, 0, 0, 0);
+        auto *notesEdit = new QLineEdit(notesDir(), notesRow);
+        auto *notesPick = new QPushButton("Browse…", notesRow);
+        notesLay->addWidget(notesEdit, 1);
+        notesLay->addWidget(notesPick, 0);
+        auto *noteWidth = new QSpinBox(noteBox);
+        noteWidth->setRange(640, 2560);
+        noteWidth->setSuffix(" px");
+        noteWidth->setValue(configInt("note_max_width", 1280));
+        auto *noteQuality = new QSpinBox(noteBox);
+        noteQuality->setRange(50, 95);
+        noteQuality->setValue(configInt("note_quality", 75));
+        noteForm->addRow("Notes folder", notesRow);
+        noteForm->addRow("Image width", noteWidth);
+        noteForm->addRow("Image quality", noteQuality);
+
+        auto *cardBox = new QGroupBox("Collages", &dlg);
+        auto *cardForm = new QFormLayout(cardBox);
+        auto *cardWidth = new QSpinBox(cardBox);
+        cardWidth->setRange(1200, 3200);
+        cardWidth->setSingleStep(200);
+        cardWidth->setSuffix(" px");
+        cardWidth->setValue(configInt("collage_width", 2400));
+        auto *cardQuality = new QSpinBox(cardBox);
+        cardQuality->setRange(50, 95);
+        cardQuality->setValue(configInt("collage_quality", 88));
+        cardForm->addRow("Card width", cardWidth);
+        cardForm->addRow("Card quality", cardQuality);
+
+        auto *hint = new QLabel(
+            "The interval and frame width also sit on row 1; both write the same settings.", &dlg);
+        hint->setStyleSheet("color: palette(mid);");
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel,
+                                             &dlg);
+        outer->addWidget(capBox);
+        outer->addWidget(noteBox);
+        outer->addWidget(cardBox);
+        outer->addWidget(hint);
+        outer->addWidget(buttons);
+        connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+        connect(dirPick, &QPushButton::clicked, &dlg, [&] {
+            const QString d = QFileDialog::getExistingDirectory(&dlg, "Archive folder",
+                                                                framesDir());
+            if (!d.isEmpty())
+                dirEdit->setText(d);
+        });
+        connect(notesPick, &QPushButton::clicked, &dlg, [&] {
+            const QString d = QFileDialog::getExistingDirectory(&dlg, "Notes folder",
+                                                                notesDir());
+            if (!d.isEmpty())
+                notesEdit->setText(d);
+        });
+
+        if (dlg.exec() != QDialog::Accepted)
+            return;
+
+        const QString newDir = dirEdit->text().trimmed();
+        const QString newNotes = notesEdit->text().trimmed();
+        const bool dirChanged = !newDir.isEmpty() && newDir != framesDir();
+        setConfigValue("note_max_width", QString::number(noteWidth->value()));
+        setConfigValue("note_quality", QString::number(noteQuality->value()));
+        setConfigValue("collage_width", QString::number(cardWidth->value()));
+        setConfigValue("collage_quality", QString::number(cardQuality->value()));
+        if (!newNotes.isEmpty()) {
+            QDir().mkpath(newNotes);
+            setConfigValue("notes_dir", newNotes);
+        }
+        if (dirChanged) {
+            QDir().mkpath(newDir);
+            setConfigValue("dir", newDir);
+            viewDay_ = todayString();
+            refreshDays();
+            refreshFrames(true);
+        }
+        // The two hot controls carry their own restart logic; setting them here keeps the
+        // row and the dialog from disagreeing.
+        if (interval->value() != intervalSpin_->value())
+            intervalSpin_->setValue(interval->value());
+        if (width->currentData().toInt() != widthCombo_->currentData().toInt())
+            widthCombo_->setCurrentIndex(widthCombo_->findData(width->currentData().toInt()));
+        refresh();
+        statusBar()->showMessage("settings saved", 4000);
     }
 
     void showShortcuts()

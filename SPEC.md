@@ -1030,6 +1030,29 @@ preview zoom, frames width, "no collage yet").
 
 ---
 
+### 8.0b Settings
+
+**Edit → Settings… (`Ctrl+,`)** holds every configurable value in three groups:
+
+| Group | Fields | Keys |
+|---|---|---|
+| Capture | every N seconds · frame width · archive folder | `interval`, `width`, `dir` |
+| Notes | notes folder · image width · image quality | `notes_dir`, `note_max_width`, `note_quality` |
+| Collages | card width · card quality | `collage_width`, `collage_quality` |
+
+Two rules keep it from becoming a second, disagreeing control panel:
+
+- **The row-1 controls are shortcuts, not copies.** Interval and frame width also sit on row 1
+  because they change during the day; saving the dialog sets those widgets, which run their own
+  handlers, so the service restart and the config write happen exactly once per change.
+- **Folders are created on save** and a changed archive folder re-reads the day list and the
+  frames list; a changed notes folder is picked up by the next note or card, since `notesDir()`
+  is read at use.
+
+Everything that is *not* here stays out on purpose: the video build is a command-line feature,
+and the annotation appearance and card switches belong to the document being made rather than to
+the program.
+
 ## 8.0a Menus
 
 Five menus carry the intents that used to compete for room in the pane, so the pane can show
