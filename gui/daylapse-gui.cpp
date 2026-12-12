@@ -2893,14 +2893,16 @@ public:
 
     // Small surface for the probes (and for any future scripted run): the window is
     // modal, so its buttons cannot be reached by synthetic clicks reliably.
+    // from/to are still accepted, since a script may think in two instants; the window
+    // turns them into the date + start + duration a person actually knows.
     void setRange(const QDateTime &from, const QDateTime &to, int max)
     {
-        fromDate_->setDate(from.date());
-        fromTime_->setTime(from.time());
-        toDate_->setDate(to.date());
-        toTime_->setTime(to.time());
+        date_->setDate(from.date());
+        start_->setTime(from.time());
+        const qint64 minutes = qMax(10, from.secsTo(to) / 60);
+        duration_->setValue(int(qMin<qint64>(600, minutes)));
         maxFrames_->setValue(max);
-        reloadRange();
+        this->reloadRange();
     }
     void selectAllFrames() { setAll(true); }
     void goNext() { toStepTwo(); }
@@ -2932,38 +2934,55 @@ private:
         auto *page = new QWidget(this);
         auto *lay = new QVBoxLayout(page);
         auto *row = new QHBoxLayout;
-        fromDate_ = new QDateEdit(QDate::currentDate(), page);
-        fromTime_ = new QTimeEdit(QTime(0, 0), page);
-        toDate_ = new QDateEdit(QDate::currentDate(), page);
-        toTime_ = new QTimeEdit(QTime::currentTime(), page);
-        for (QDateEdit *d : {fromDate_, toDate_}) {
-            d->setCalendarPopup(true);
-            d->setDisplayFormat("yyyy-MM-dd");      // the day folders use this, so does the eye
-        }
-        for (QTimeEdit *t : {fromTime_, toTime_})
-            t->setDisplayFormat("HH:mm");
+        date_ = new QDateEdit(QDate::currentDate(), page);
+        date_->setCalendarPopup(true);
+        date_->setDisplayFormat("yyyy-MM-dd");
+        start_ = new QTimeEdit(QTime::currentTime().addSecs(-3600), page);
+        start_->setDisplayFormat("HH:mm");
+        duration_ = new QSpinBox(page);
+        duration_->setRange(10, 600);
+        duration_->setSingleStep(15);
+        duration_->setValue(60);
+        duration_->setSuffix(" min");
         maxFrames_ = new QSpinBox(page);
-        maxFrames_->setRange(3, 60);
-        maxFrames_->setValue(15);
-        maxFrames_->setToolTip("How many frames to show, sampled evenly across the range");
-        auto *reload = new QPushButton("Show", page);
-        for (QWidget *w : {static_cast<QWidget *>(fromDate_), static_cast<QWidget *>(fromTime_),
-                           static_cast<QWidget *>(toDate_), static_cast<QWidget *>(toTime_),
-                           static_cast<QWidget *>(maxFrames_),
-                           static_cast<QWidget *>(reload)})
+        maxFrames_->setRange(5, 300);
+        maxFrames_->setValue(120);
+        maxFrames_->setSingleStep(30);
+        maxFrames_->setToolTip("How many frames to show, sampled evenly across the session. "
+                               "120 covers a two-hour course at one frame a minute.");
+        auto *show = new QPushButton("Show", page);
+        for (QWidget *w : {static_cast<QWidget *>(date_), static_cast<QWidget *>(start_),
+                           static_cast<QWidget *>(duration_), static_cast<QWidget *>(maxFrames_),
+                           static_cast<QWidget *>(show)})
             w->setFixedHeight(24);
 
-        row->addWidget(new QLabel("From", page));
-        row->addWidget(fromDate_);
-        row->addWidget(fromTime_);
-        row->addSpacing(10);
-        row->addWidget(new QLabel("to", page));
-        row->addWidget(toDate_);
-        row->addWidget(toTime_);
-        row->addSpacing(10);
+        row->addWidget(new QLabel("Date", page));
+        row->addWidget(date_);
+        row->addSpacing(8);
+        row->addWidget(new QLabel("Start", page));
+        row->addWidget(start_);
+        row->addSpacing(8);
+        row->addWidget(new QLabel("for", page));
+        row->addWidget(duration_);
+        // The presets are the shapes a session actually takes.
+        auto *presets = new QHBoxLayout;
+        presets->setSpacing(2);
+        for (int minutes : {30, 60, 90, 120, 180}) {
+            auto *b = new QPushButton(QString("%1m").arg(minutes), page);
+            b->setFixedHeight(24);
+            b->setFixedWidth(38);
+            b->setFlat(true);
+            presets->addWidget(b);
+            connect(b, &QPushButton::clicked, this, [this, minutes] {
+                duration_->setValue(minutes);
+                reloadRange();
+            });
+        }
+        row->addLayout(presets);
+        row->addSpacing(8);
         row->addWidget(new QLabel("max frames", page));
         row->addWidget(maxFrames_);
-        row->addWidget(reload);
+        row->addWidget(show);
         row->addStretch(1);
 
         gallery_ = new QListWidget(page);
@@ -3001,7 +3020,7 @@ private:
         lay->addWidget(gallery_, 1);
         lay->addLayout(bar);
 
-        connect(reload, &QPushButton::clicked, this, [this] { reloadRange(); });
+        connect(show, &QPushButton::clicked, this, [this] { reloadRange(); });
         connect(allBtn, &QPushButton::clicked, this, [this] { setAll(true); });
         connect(noneBtn, &QPushButton::clicked, this, [this] { setAll(false); });
         connect(invertBtn, &QPushButton::clicked, this, [this] {
@@ -3018,13 +3037,16 @@ private:
         return page;
     }
 
+    QDateTime rangeFrom() const { return QDateTime(date_->date(), start_->time()); }
+    QDateTime rangeTo() const { return rangeFrom().addSecs(60 * duration_->value()); }
+
     void reloadRange()
     {
         gallery_->clear();
-        const QDateTime from(fromDate_->date(), fromTime_->time());
-        const QDateTime to(toDate_->date(), toTime_->time());
+        const QDateTime from = rangeFrom();
+        const QDateTime to = rangeTo();
         if (to <= from) {
-            counter_->setText("the end of the range is before its start");
+            counter_->setText("the session has no length");
             return;
         }
         // Days, not a day: a course that runs 23:45 to 00:35 spans two folders.
@@ -3060,10 +3082,8 @@ private:
         total_ = found.size();
         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
             fprintf(stderr, "picker: %s %s -> %s %s, %d frames across %d days\n",
-                    qPrintable(fromDate_->date().toString("yyyy-MM-dd")),
-                    qPrintable(fromTime_->time().toString("HH:mm")),
-                    qPrintable(toDate_->date().toString("yyyy-MM-dd")),
-                    qPrintable(toTime_->time().toString("HH:mm")),
+                    qPrintable(from.toString("yyyy-MM-dd HH:mm")), "",
+                    qPrintable(to.toString("yyyy-MM-dd HH:mm")), "",
                     int(found.size()), from.date().daysTo(to.date()) + 1);
         const int want = maxFrames_->value();
         QList<QPair<qint64, QString>> shown = found;
@@ -3075,6 +3095,8 @@ private:
                 shown << found.at(idx);
             }
         }
+        QElapsedTimer clock;
+        clock.start();
         for (const auto &f : shown) {
             auto *it = new QListWidgetItem(gallery_);
             const QDateTime dt = QDateTime::fromSecsSinceEpoch(f.first);
@@ -3082,12 +3104,21 @@ private:
             it->setData(Qt::UserRole, f.second);
             it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
             it->setCheckState(Qt::Unchecked);
-            QPixmap pm(f.second);
-            if (!pm.isNull())
-                it->setIcon(QIcon(pm.scaled(168, 94, Qt::KeepAspectRatio,
-                                            Qt::SmoothTransformation)));
+            // Decode at the size shown. A 1600 px JPEG costs 4-20 ms to decode and a
+            // wall of 120 of them is a visible stall; a scaled read costs a fifth of that.
+            QImageReader reader(f.second);
+            reader.setAutoTransform(true);
+            const QSize full = reader.size();
+            if (full.isValid())
+                reader.setScaledSize(full.scaled(336, 188, Qt::KeepAspectRatio));  // 2x for hidpi
+            const QImage scaled = reader.read();
+            if (!scaled.isNull())
+                it->setIcon(QIcon(QPixmap::fromImage(scaled)));
             it->setToolTip(dt.toString("yyyy-MM-dd HH:mm"));
         }
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "picker gallery: %d items in %lld ms\n", int(shown.size()),
+                    (long long)clock.elapsed());
         updateCounter();
     }
 
@@ -3430,7 +3461,7 @@ private:
         QJsonObject man;
         man.insert("v", 1);
         man.insert("title", title);
-        man.insert("day", fromDate_->date().toString("yyyy-MM-dd"));
+        man.insert("day", date_->date().toString("yyyy-MM-dd"));
         man.insert("grid", "auto");
         man.insert("width", configInt("collage_width", 2400));
         man.insert("quality", configInt("collage_quality", 88));
@@ -3465,10 +3496,9 @@ private:
 
     Kind kind_;
     QStackedWidget *stack_ = nullptr;
-    QDateEdit *fromDate_ = nullptr;
-    QDateEdit *toDate_ = nullptr;
-    QTimeEdit *fromTime_ = nullptr;
-    QTimeEdit *toTime_ = nullptr;
+    QDateEdit *date_ = nullptr;
+    QTimeEdit *start_ = nullptr;
+    QSpinBox *duration_ = nullptr;
     QSpinBox *maxFrames_ = nullptr;
     QListWidget *gallery_ = nullptr;
     QLabel *counter_ = nullptr;

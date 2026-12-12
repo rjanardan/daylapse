@@ -855,39 +855,43 @@ you click a row, look, click the next. Both documents therefore have a second wa
 two-step window, one per document, sharing step one:
 
 ```
-Step 1  From [2026-12-11] [23:45]   to [2026-12-12] [00:35]   max frames [15]   [Show]
-        ┌──────┬──────┬──────┬──────┬──────┐
-        │ ☐    │ ☐    │ ☑    │ ☐    │ ☐    │   a wall of thumbnails, each with its time
-        │ 23:45│ 23:52│ 00:05│ 00:12│ 00:20│
-        └──────┴──────┴──────┴──────┴──────┘
-        41 frames in range · showing 15 · 1 chosen     [All] [None] [Invert]  [Cancel] [Next]
-
-Step 2  notes: Title · opening paragraph · one sentence row per chosen slide · Create note
-        card:  Name · paragraph printed under the card · ☑ numbers ☐ date and time · Create collage
+Date [2026-12-11]   Start [10:00]   for [60 min]   30m 60m 90m 120m 180m   max frames [120]  [Show]
+┌──────┬──────┬──────┬──────┬──────┐
+│ ☐    │ ☐    │ ☑    │ ☐    │ ☐    │   a wall of thumbnails, each with its time
+│ 10:00│ 10:01│ 10:02│ 10:03│ 10:04│
+└──────┴──────┴──────┴──────┴──────┘
+61 frames in range · showing 60 · 1 chosen     [All] [None] [Invert]  [Cancel] [Next]
 ```
 
-- **The range is two absolute instants**, not a day and a clock range. A class that runs 23:45
-  to 00:35 is one range that happens to cross a folder boundary: the window walks every day
-  between the two dates and keeps frames whose timestamp lies inside, so `2026-12-11 23:45 →
-  2026-12-12 00:35` selects from both days. This is the case that a single day selector cannot
-  express.
-- **`max frames` caps what is drawn**, because a long range would otherwise build thousands of
-  thumbnails. When the range holds more frames than the cap, the window samples evenly across it
-  and keeps both ends; the counter always states the true total, so nothing is hidden.
+**The range is a date, a start and a duration**, because that is what a person remembers about a
+session: "2026-12-12, 10pm, 60 minutes". The window computes the end instant from those three
+and, since it works in instants, a session that crosses midnight is simply a start at 23:45 with
+a duration of 50 minutes — both day folders are read. The five preset buttons set the shapes a
+course actually takes; typing any 10–600 minutes is allowed.
+
+**`max frames` caps what is drawn, not what is counted.** Default 120 (a two-hour course at one
+frame a minute), ceiling 300. When the range holds more frames than the cap, the window samples
+evenly and keeps both ends; the counter always states the true total.
+
+**Cost, measured on the real archive** (235 kB frames at 1600 px): decoding *at thumbnail size*
+takes about 0.9 ms a frame, so 31 frames build in 28 ms and 131 in 97 ms. Decoding each frame at
+full size first — what a plain `QPixmap(path)` does — costs 4–20 ms a frame and turns the same
+wall into a one-to-three-second stall, which is why the gallery reads through
+`QImageReader::setScaledSize`. Memory for 180 icons at 168×94 is about 11 MB.
+
+Rejected alternative: dragging a span on the timeline ribbon to mean a range. It reads well for
+planning, but the picker is a dialog and the ribbon lives in the main window, so the drag would
+have to hand its span across a window boundary before any thumbnails appeared. If it is added
+later it should *prefill* this row, not replace it.
+
 - **Step two belongs to the document.** The note asks for a title, an opening paragraph, and a
-  row per slide carrying **the slide itself**, a sentence field, **↑ ↓ to order it**, **Crop** and
-  **Annotate**. The card asks for a name, a paragraph printed *under* the card, and two switches
-  for numbering and dated captions.
-- **The thumbnail is the point.** Writing a sentence about a slide you cannot see is guesswork,
-  so each row shows the picture, and it redraws after a crop or a mark is applied.
-- **Order is the row order.** Moving a row moves the slide on the page; nothing else encodes the
-  sequence.
-- **A crop taken here trims the page copy only.** It travels to `bundle` in the manifest as
-  `[x,y,w,h]` and is applied when the attachment is written; the archive frame keeps its pixels. Sharing step two would put two sets of
-  fields on one screen again — the fault this whole design exists to avoid.
-- **No annotations are invented here.** Step two composes the document from the slides; marks
-  still come from the annotate window, and their sidecars are picked up by the renderer as
-  usual.
+  row per slide carrying the slide itself, a sentence field, ↑ ↓ to order it, Crop and Annotate.
+  The card asks for a name, a paragraph printed *under* the card, and two switches for numbering
+  and dated captions.
+- **The thumbnail is the point.** Each row shows the picture, and it redraws after a crop or a
+  mark is applied.
+- **Order is the row order**; a crop taken here trims the page copy only, travelling in the
+  manifest as `[x,y,w,h]` while the archive frame keeps its pixels.
 - Both steps can be driven from a shell (`picker`, `picker-range`, `picker-all`, `picker-next`,
   `picker-title`, `picker-paragraph`, `picker-create`), because a modal window cannot be driven
   reliably by synthetic clicks.

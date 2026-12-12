@@ -131,9 +131,11 @@ Choosing slides by scrolling the frames list means clicking each one to see what
 documents have a second way in — **Note → New note from a time range…** or **Card → New card from
 a time range…** — which is two steps:
 
-1. **A range and a wall of thumbnails.** From and to are *date and time*, so a class that runs
-   23:45 to 00:35 is one range spanning two day folders. `max frames` (15 by default) caps the
-   wall; the counter tells you how many frames the range really holds. Tick the slides you want.
+1. **A date, a start and a length.** `2026-12-12 · 10:00 · for 60 min` is how a session is
+   remembered; the five preset buttons cover 30 to 180 minutes, and a class that runs past
+   midnight works because the window counts instants, not days. `max frames` (120 by default,
+   up to 300) caps how many thumbnails are drawn; the counter always says how many the range
+   really holds. Tick the slides you want.
 2. **The document's own fields.** A note shows every chosen slide as a thumbnail with a sentence
    field beside it, **↑ ↓** to change its place on the page, **Crop** to trim that slide for the
    page, and **Annotate** to put an arrow or a label on it. A card asks for a name, a paragraph
