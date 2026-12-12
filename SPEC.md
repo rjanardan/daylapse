@@ -839,43 +839,14 @@ The geometry formulas are identical, but text metrics differ by a pixel or two, 
 in the window can sit fractionally tighter than in the note. The note is the artifact; the
 window is a faithful preview.
 
-### 8.4b Card mode — a collage of chosen slides
+### 8.4b Cards are made in the picker, not in the pane
 
-**Edit → Create collage from selection** (`Ctrl+Shift+N`) turns the preview pane into the card:
-the strip keeps the order, the pane shows the grid, and the numbers in the cells name every
-position. The entry is a menu item so that a set has one visible destination at a time; the card
-row's `Create collage` then belongs to the card alone.
+The preview pane used to grow a card row of its own — grid, numbers, times, name — reachable
+from a button beside the note row. That second workspace is gone: a card is now made only
+through **Create → Card…**, whose step two is the same grid with the same switches, in a window
+that owns them outright. The pane keeps one document (notes) so the two never share a screen.
 
-```
- Back   [ Name this card — 5 slides ]   ☑ numbers   ☐ times   [ Create collage ]
- ┌─────────┬─────────┬─────────┐
- │ ①       │ ②       │ ③       │     cells: 3 per row, as many rows as the set needs
- ├─────────┼─────────┼─────────┤     click   → make that slide current in the strip
- │ ④       │ ⑤       │ (blank) │     dbl-click → crop this cell
- └─────────┴─────────┴─────────┘
-```
-
-- Entering the mode hides the preview widget and the transport/zoom header, which belong to the
-  single frame; the strip, the frames list and the ribbon stay live, so order and choice can
-  still change while the card is being built. Any change re-lays the grid.
-- **The grid is chosen from the count**: 1–3 slides → 1×3, 4–6 → 2×3, 7–9 → 3×3. Blank cells
-  are drawn as outlined panels. There is no fourth row by design — at 3 per row a slide is
-  already a cue, and 4×4 stops being readable.
-- **Numbering** is on by default and is the answer to "where does the fifth slide go". The
-  `times` switch prints each slide's time in its corner; it is off by default because a caption
-  band costs a fifth of the cell.
-- **Checkboxes, not buttons**: `numbers` and `times` are *states* that stay set for this card,
-  so the pane shows the result the moment they change; `Create collage` is an *action* and runs
-  once. A second click on a checkbox turns the state off again.
-- **Cropping a cell** double-clicks it and opens the crop window on that slide. The rectangle is
-  stored in fractions in the draft, not written to the archive frame, so the same slide can be
-  whole in a note and trimmed on the card. "Whole slide" removes the crop again.
-- **`Create collage`** writes `collages/YYYY-MM-DD <title>.jpg` and its `.json`, then closes the
-  set: the card is a finished object, and editing it means opening its sidecar or re-making it.
-  The name, the crops and both switches are cleared as it closes — a name left in the field
-  silently becomes the *next* card's file name.
-- The day Collages pane still lists only the automatic `<day>.png`; named cards live in the same
-  folder and are opened from Files. Listing them in the pane is a known gap.
+`CollageView` survives as a widget used by the picker's preview; the pane no longer embeds it.
 
 ### 8.4c Picking slides from a time range
 
@@ -903,9 +874,16 @@ Step 2  notes: Title · opening paragraph · one sentence row per chosen slide �
 - **`max frames` caps what is drawn**, because a long range would otherwise build thousands of
   thumbnails. When the range holds more frames than the cap, the window samples evenly across it
   and keeps both ends; the counter always states the true total, so nothing is hidden.
-- **Step two belongs to the document.** The note asks for a title, an opening paragraph and one
-  sentence per slide; the card asks for a name, a paragraph that is printed *under* the card,
-  and two switches for numbering and dated captions. Sharing step two would put two sets of
+- **Step two belongs to the document.** The note asks for a title, an opening paragraph, and a
+  row per slide carrying **the slide itself**, a sentence field, **↑ ↓ to order it**, **Crop** and
+  **Annotate**. The card asks for a name, a paragraph printed *under* the card, and two switches
+  for numbering and dated captions.
+- **The thumbnail is the point.** Writing a sentence about a slide you cannot see is guesswork,
+  so each row shows the picture, and it redraws after a crop or a mark is applied.
+- **Order is the row order.** Moving a row moves the slide on the page; nothing else encodes the
+  sequence.
+- **A crop taken here trims the page copy only.** It travels to `bundle` in the manifest as
+  `[x,y,w,h]` and is applied when the attachment is written; the archive frame keeps its pixels. Sharing step two would put two sets of
   fields on one screen again — the fault this whole design exists to avoid.
 - **No annotations are invented here.** Step two composes the document from the slides; marks
   still come from the annotate window, and their sidecars are picked up by the renderer as
@@ -1112,11 +1090,10 @@ one action at a time:
 | Menu | Entries |
 |---|---|
 | **File** | Open archive folder · Open notes folder · Quit |
-| **Edit** | Delete frames… (Edit mode) · Clear selection · Settings… (`Ctrl+,`) |
-| **Note** | New note from selection (`Ctrl+N`) · New note from a time range… (`Ctrl+Shift+M`) |
-| **Card** | New card from selection (`Ctrl+Shift+N`) · New card from a time range… |
+| **Edit** | Crop frame… (`Ctrl+K`) · Delete frames… (Edit mode) · Clear selection · Settings… (`Ctrl+,`) |
+| **Create** | Note… (`Ctrl+N`) · Card… (`Ctrl+Shift+N`) |
 | **Capture** | Start · Pause · Stop |
-| **View** | Frames · Collages · Zoom fit / in / out |
+| **View** | Frames · Collages · Tasks · Zoom fit / in / out |
 | **Help** | Keyboard shortcuts · About |
 
 The rule the menus make explicit: **the pane shows one action for the mode it is in.** A set of

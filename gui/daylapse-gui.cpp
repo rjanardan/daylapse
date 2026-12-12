@@ -3218,6 +3218,40 @@ private:
         return page;
     }
 
+    void loadThumb(QLabel *label, const QString &path)
+    {
+        QPixmap pm(path);
+        if (pm.isNull())
+            return;
+        if (crops_.contains(path)) {
+            const QRectF c = crops_.value(path);
+            pm = pm.copy(QRectF(c.x() * pm.width(), c.y() * pm.height(),
+                                c.width() * pm.width(), c.height() * pm.height()).toRect());
+        }
+        label->setPixmap(pm.scaled(label->size(), Qt::KeepAspectRatio,
+                                   Qt::SmoothTransformation));
+    }
+
+    // Order is the order of the rows: moving a row is moving the slide on the page.
+    void moveRow(QWidget *row, int delta)
+    {
+        int at = -1;
+        for (int i = 0; i < sentencesLay_->count(); ++i)
+            if (sentencesLay_->itemAt(i)->widget() == row)
+                at = i;
+        if (at < 0)
+            return;
+        int to = at + delta;
+        while (to >= 0 && to < sentencesLay_->count()
+               && !sentencesLay_->itemAt(to)->widget())
+            to += delta;                            // skip the trailing stretch
+        if (to < 0 || to >= sentencesLay_->count() || !sentencesLay_->itemAt(to)->widget())
+            return;
+        QLayoutItem *item = sentencesLay_->takeAt(at);
+        sentencesLay_->insertWidget(to, item->widget());
+        delete item;
+    }
+
     void refreshPreview()
     {
         if (preview_)
@@ -3239,20 +3273,71 @@ private:
             for (const QString &path : picked) {
                 auto *row = new QWidget(this);
                 auto *l = new QHBoxLayout(row);
-                l->setContentsMargins(0, 0, 0, 0);
+                l->setContentsMargins(0, 2, 0, 2);
+                l->setSpacing(6);
                 const QString name = QFileInfo(path).completeBaseName();
                 const QString time = name.section('-', -1).left(4);
                 auto *tag = new QLabel(time.left(2) + ":" + time.mid(2, 2), row);
                 tag->setFixedWidth(44);
                 tag->setStyleSheet("color: palette(mid);");
+                // The slide itself: writing a sentence about it without seeing it is guesswork.
+                auto *thumb = new QLabel(row);
+                thumb->setFixedSize(128, 72);
+                thumb->setProperty("dlFrame", path);
+                thumb->setStyleSheet("border: 1px solid palette(mid);");
+                thumb->setScaledContents(false);
+                loadThumb(thumb, path);
                 auto *field = new QLineEdit(row);
                 field->setPlaceholderText("What this slide shows, in one sentence");
                 field->setFixedHeight(24);
-                // not "frame": QFrame already has a property by that name
                 field->setProperty("dlFrame", path);
+                auto *up = new QPushButton(QString::fromUtf8("↑"), row);
+                auto *down = new QPushButton(QString::fromUtf8("↓"), row);
+                auto *crop = new QPushButton("Crop", row);
+                auto *mark = new QPushButton("Annotate", row);
+                for (QPushButton *b : {up, down, crop, mark}) {
+                    b->setFixedHeight(24);
+                    b->setFixedWidth(b == crop ? 56 : b == mark ? 82 : 28);
+                }
+                up->setToolTip("Move this slide earlier");
+                down->setToolTip("Move this slide later");
+                crop->setToolTip("Trim this slide for the page (the archive frame stays whole)");
+                mark->setToolTip("Arrow or text on this slide");
                 l->addWidget(tag);
+                l->addWidget(thumb);
                 l->addWidget(field, 1);
+                l->addWidget(up);
+                l->addWidget(down);
+                l->addWidget(crop);
+                l->addWidget(mark);
                 sentencesLay_->addWidget(row);
+
+                connect(up, &QPushButton::clicked, this, [this, row] { moveRow(row, -1); });
+                connect(down, &QPushButton::clicked, this, [this, row] { moveRow(row, +1); });
+                connect(crop, &QPushButton::clicked, this, [this, row, path, thumb] {
+                    CropCellDialog dlg(path, crops_.value(path), this);
+                    if (dlg.exec() != QDialog::Accepted)
+                        return;
+                    const QRectF r = dlg.crop();
+                    if (r.width() > 0.98 && r.height() > 0.98)
+                        crops_.remove(path);
+                    else
+                        crops_.insert(path, r);
+                    loadThumb(thumb, path);
+                });
+                connect(mark, &QPushButton::clicked, this, [this, path, thumb] {
+                    auto *w = new AnnotateWindow(path, this);
+                    w->sidecarPath = [](const QString &f) {
+                        return notesDir() + "/annotations/" + QFileInfo(f).completeBaseName()
+                               + ".json";
+                    };
+                    w->loadExisting();
+                    w->setAttribute(Qt::WA_DeleteOnClose);
+                    connect(w, &QObject::destroyed, this,
+                            [this, thumb, path] { loadThumb(thumb, path); });
+                    w->show();
+                    w->raise();
+                });
             }
             sentencesLay_->addStretch(1);
         } else {
@@ -3306,7 +3391,12 @@ private:
             if (!field)
                 continue;
             QJsonObject s;
-            s.insert("frame", field->property("dlFrame").toString());
+            const QString frame = field->property("dlFrame").toString();
+            s.insert("frame", frame);
+            if (crops_.contains(frame)) {
+                const QRectF r = crops_.value(frame);
+                s.insert("crop", QJsonArray{r.x(), r.y(), r.width(), r.height()});
+            }
             const QString sentence = field->text().trimmed();
             if (!sentence.isEmpty())
                 s.insert("sentence", sentence);
@@ -3391,6 +3481,7 @@ private:
     CollageView *preview_ = nullptr;
     int total_ = 0;
     QString lastOut_;
+    QHash<QString, QRectF> crops_;
 };
 
 class MainWindow : public QMainWindow
@@ -3426,37 +3517,30 @@ public:
         fileMenu->addAction("Quit", this, [] { QApplication::quit(); }, QKeySequence::Quit);
 
         QMenu *editMenu = menus->addMenu("&Edit");
-        // Each document gets its own menu: a new note field belongs here, a new card
-        // switch belongs there, and neither can leak into the other's workspace.
-        QMenu *noteMenu = menus->addMenu("&Note");
-        noteMenu->addAction("New note from selection", this, [this] {
-            if (film_->paths().size() < 2) {
-                statusBar()->showMessage("select at least two slides first", 4000);
-                return;
-            }
-            if (collageMode_)
-                leaveCollage();
-            noteTitle_->setFocus();
-        }, QKeySequence("Ctrl+N"));
-        noteMenu->addAction("New note from a time range…", this, [this] {
+        // One menu for making things, so a third document type later has an obvious home.
+        QMenu *createMenu = menus->addMenu("&Create");
+        createMenu->addAction("Note…", this, [this] {
             SlidePicker picker(SlidePicker::Kind::Notes, this);
             if (picker.exec() == QDialog::Accepted && !picker.output().isEmpty()) {
                 statusBar()->showMessage("note written: " + picker.output(), 12000);
                 logEvent("note " + QFileInfo(picker.output()).fileName());
             }
-        }, QKeySequence("Ctrl+Shift+M"));
-
-        QMenu *cardMenu = menus->addMenu("&Card");
-        cardMenu->addAction("New card from selection", this, [this] { enterCollage(); },
-                            QKeySequence("Ctrl+Shift+N"));
-        cardMenu->addAction("New card from a time range…", this, [this] {
+        }, QKeySequence("Ctrl+N"));
+        createMenu->addAction("Card…", this, [this] {
             SlidePicker picker(SlidePicker::Kind::Card, this);
             if (picker.exec() == QDialog::Accepted && !picker.output().isEmpty()) {
                 statusBar()->showMessage("collage written: " + picker.output(), 12000);
                 logEvent("collage " + QFileInfo(picker.output()).fileName());
             }
-        });
+        }, QKeySequence("Ctrl+Shift+N"));
 
+        editMenu->addAction("Crop frame…", this, [this] {
+            if (preview_->path().isEmpty()) {
+                statusBar()->showMessage("pick a frame first", 4000);
+                return;
+            }
+            cropBtn_->setChecked(true);          // shows the crop bar over the preview
+        }, QKeySequence("Ctrl+K"));
         editMenu->addAction("Delete frames…", this, [this] {
             editBtn_->setChecked(!editBtn_->isChecked());
         });
@@ -3473,6 +3557,7 @@ public:
         QMenu *viewMenu = menus->addMenu("&View");
         viewMenu->addAction("Frames", this, [this] { setPane(Pane::Frames); });
         viewMenu->addAction("Collages", this, [this] { setPane(Pane::Collages); });
+        viewMenu->addAction("Tasks", this, [this] { showTasks(); });
         viewMenu->addSeparator();
         viewMenu->addAction("Zoom fit", this, [this] { openZoom("fit"); });
         viewMenu->addAction("Zoom in", this, [this] { openZoom("in"); });
@@ -3821,9 +3906,6 @@ public:
         zoomInBtn->setFixedWidth(26);
         previewLay->addLayout(previewHead);
         previewLay->addWidget(preview_, 1);
-        collageView_ = new CollageView(this);
-        collageView_->setVisible(false);
-        previewLay->insertWidget(0, collageView_);
         previewLay_ = previewLay;
 
         // The selected set, in the order the page will use. Hidden while a single
@@ -3840,10 +3922,6 @@ public:
             }
         };
         film_->onCurrent = [this] { syncSlideRow(); };
-        film_->onReorder = [this] {
-            if (collageMode_)
-                refreshCollageView();
-        };
         film_->onRemove = [this](const QString &path) {
             for (int i = 0; i < framesList_->count(); ++i) {
                 auto *it = framesList_->item(i);
@@ -3932,35 +4010,6 @@ public:
         slideRow_->setVisible(false);
         previewLay->addWidget(slideRow_);
 
-        // ---- the card: grid preview, title, and the two switches -----------
-        collageRow_ = new QWidget(this);
-        auto *cardLay = new QHBoxLayout(collageRow_);
-        cardLay->setContentsMargins(0, 0, 0, 0);
-        cardLay->setSpacing(6);
-        collageBackBtn_ = new QPushButton("Back", collageRow_);
-        collageTitle_ = new QLineEdit(collageRow_);
-        collageTitle_->setPlaceholderText("Name this card — it becomes the file name");
-        collageTitle_->setFixedHeight(24);
-        collageNumbers_ = new QCheckBox("numbers", collageRow_);
-        collageNumbers_->setChecked(true);
-        collageNumbers_->setToolTip("Print the order in each cell's corner");
-        collageCaptions_ = new QCheckBox("times", collageRow_);
-        collageCaptions_->setToolTip("Print each slide's time in the cell's corner");
-        collageMakeBtn_ = new QPushButton("Create collage", collageRow_);
-        for (QPushButton *b : {collageBackBtn_, collageMakeBtn_})
-            b->setFixedHeight(24);
-        collageMakeBtn_->setStyleSheet(cueStyle());
-        collageBackBtn_->setFlat(true);
-        collageBackBtn_->setToolTip("Close the card and go back to the slides");
-        collageMakeBtn_->setToolTip("Write the card as YYYY-MM-DD <title>.jpg in the "
-                                    "collages folder");
-        cardLay->addWidget(collageBackBtn_, 0);
-        cardLay->addWidget(collageTitle_, 1);
-        cardLay->addWidget(collageNumbers_, 0);
-        cardLay->addWidget(collageCaptions_, 0);
-        cardLay->addWidget(collageMakeBtn_, 0);
-        collageRow_->setVisible(false);
-        previewLay->addWidget(collageRow_);
 
         connect(cropBtn_, &QPushButton::toggled, this, [this](bool on) {
             preview_->setCropMode(on);
@@ -3977,19 +4026,6 @@ public:
         });
         connect(createNoteBtn_, &QPushButton::clicked, this, [this] { createNote(); });
         connect(clearSetBtn_, &QPushButton::clicked, this, [this] { clearSet(); });
-        connect(collageBackBtn_, &QPushButton::clicked, this, [this] { leaveCollage(); });
-        connect(collageMakeBtn_, &QPushButton::clicked, this, [this] { makeCollage(); });
-        connect(collageNumbers_, &QCheckBox::toggled, this, [this](bool on) {
-            collageView_->setFlags(on, collageCaptions_->isChecked());
-        });
-        connect(collageCaptions_, &QCheckBox::toggled, this, [this](bool on) {
-            collageView_->setFlags(collageNumbers_->isChecked(), on);
-        });
-        collageView_->onPick = [this](int i) {
-            if (i < film_->paths().size())
-                film_->setCurrent(i);
-        };
-        collageView_->onCrop = [this](int i) { cropCell(i); };
         connect(annotateBtn_, &QPushButton::clicked, this, [this] { annotateCurrent(); });
         connect(paragraphBtn_, &QPushButton::clicked, this, [this] { editParagraph(); });
         connect(slideSentence_, &QLineEdit::textEdited, this, [this](const QString &t) {
@@ -4242,26 +4278,6 @@ public:
                                                                            : "Paragraph \u2022");
                     }
                     else if (cmd == "annotate-open") annotateCurrent();
-                    else if (cmd.startsWith("collage-mode\t"))
-                        cmd.mid(13).toInt() ? enterCollage() : leaveCollage();
-                    else if (cmd.startsWith("collage-title\t") && collageTitle_)
-                        collageTitle_->setText(cmd.mid(14));
-                    else if (cmd.startsWith("collage-numbers\t") && collageNumbers_)
-                        collageNumbers_->setChecked(cmd.mid(16).toInt() != 0);
-                    else if (cmd.startsWith("collage-captions\t") && collageCaptions_)
-                        collageCaptions_->setChecked(cmd.mid(17).toInt() != 0);
-                    else if (cmd.startsWith("collage-crop\t")) {
-                        const QStringList f = cmd.mid(13).split(",");
-                        if (f.size() >= 5) {
-                            const QString path = film_->paths().value(f[0].toInt());
-                            if (!path.isEmpty()) {
-                                collageCrops_.insert(path, QRectF(f[1].toDouble(), f[2].toDouble(),
-                                                                 f[3].toDouble(), f[4].toDouble()));
-                                refreshCollageView();
-                            }
-                        }
-                    }
-                    else if (cmd == "collage-create") makeCollage();
                     else if (cmd == "settings-open") openSettings();
                     else if (cmd.startsWith("picker\t")) {
                         auto *pk = new SlidePicker(
@@ -5846,8 +5862,6 @@ private:
                 break;
             }
         }
-        if (collageMode_)
-            leaveCollage();
         film_->setPaths({});
         updateSelectionUi();
         statusBar()->showMessage("set closed", 4000);
@@ -5895,14 +5909,12 @@ private:
 
         const bool plural = ordered.size() >= 2;
         film_->setVisible(plural);
-        noteRow_->setVisible(plural && !collageMode_);
-        if (plural && !collageMode_)
+        noteRow_->setVisible(plural);
+        if (plural)
             syncSlideRow();
         else if (slideRow_)
             slideRow_->setVisible(false);
         createNoteBtn_->setEnabled(plural && !noteTitle_->text().trimmed().isEmpty());
-        if (collageMode_)
-            refreshCollageView();
 
         if (plural) {
             applyFramesTitle();
@@ -6128,153 +6140,6 @@ private:
                                          .arg(QString::fromUtf8(proc.readAllStandardError())
                                                   .trimmed()),
                                      8000);
-        }
-    }
-
-
-    // ---- the card ----------------------------------------------------------
-    void enterCollage()
-    {
-        const QStringList paths = film_->paths();
-        if (paths.size() < 2) {
-            statusBar()->showMessage("select at least two slides first", 4000);
-            return;
-        }
-        collageMode_ = true;
-        preview_->setVisible(false);
-        if (previewHeadLay_)                       // the transport and zoom belong to the preview
-            for (int i = 0; i < previewHeadLay_->count(); ++i)
-                if (QWidget *w = previewHeadLay_->itemAt(i)->widget())
-                    w->setVisible(false);
-        noteRow_->setVisible(false);
-        if (slideRow_)
-            slideRow_->setVisible(false);
-        if (cropRow_)
-            cropRow_->setVisible(false);
-        collageView_->setData(paths, collageCrops_, collageNumbers_->isChecked(),
-                              collageCaptions_->isChecked());
-        collageView_->setVisible(true);
-        collageRow_->setVisible(true);
-        if (collageTitle_->text().trimmed().isEmpty())
-            collageTitle_->setPlaceholderText(
-                QString("Name this card — %1 slides").arg(paths.size()));
-        applyFramesTitle();
-        collageTitle_->setFocus();
-    }
-
-    void leaveCollage()
-    {
-        if (!collageMode_)
-            return;
-        collageMode_ = false;
-        collageView_->setVisible(false);
-        collageRow_->setVisible(false);
-        preview_->setVisible(true);
-        if (previewHeadLay_)
-            for (int i = 0; i < previewHeadLay_->count(); ++i)
-                if (QWidget *w = previewHeadLay_->itemAt(i)->widget())
-                    w->setVisible(true);
-        noteRow_->setVisible(film_->paths().size() >= 2);
-        if (!film_->paths().isEmpty())
-            syncSlideRow();
-        applyFramesTitle();
-        showPreview(framesList_->currentItem());
-    }
-
-    void refreshCollageView()
-    {
-        if (!collageMode_)
-            return;
-        collageView_->setData(film_->paths(), collageCrops_,
-                              collageNumbers_->isChecked(), collageCaptions_->isChecked());
-    }
-
-    void cropCell(int index)
-    {
-        const QStringList paths = film_->paths();
-        if (index < 0 || index >= paths.size())
-            return;
-        const QString path = paths.at(index);
-        CropCellDialog dlg(path, collageCrops_.value(path), this);
-        if (dlg.exec() != QDialog::Accepted)
-            return;
-        const QRectF crop = dlg.crop();
-        if (crop.width() > 0.98 && crop.height() > 0.98)
-            collageCrops_.remove(path);       // the whole slide: nothing to remember
-        else
-            collageCrops_.insert(path, crop);
-        refreshCollageView();
-        statusBar()->showMessage(QString("cell %1 cropped").arg(index + 1), 4000);
-    }
-
-    QString writeCollageManifest() const
-    {
-        QJsonObject man;
-        man.insert("v", 1);
-        man.insert("title", collageTitle_->text().trimmed());
-        man.insert("day", dayCombo_ ? dayCombo_->currentData().toString() : QString());
-        man.insert("grid", "auto");
-        man.insert("width", configInt("collage_width", 2400));
-        man.insert("quality", configInt("collage_quality", 88));
-        man.insert("numbers", collageNumbers_->isChecked());
-        man.insert("captions", collageCaptions_->isChecked());
-        man.insert("out", collagesDir());
-        QJsonArray cells;
-        for (const QString &path : film_->paths()) {
-            QJsonObject c;
-            c.insert("frame", path);
-            if (collageCrops_.contains(path)) {
-                const QRectF r = collageCrops_.value(path);
-                c.insert("crop", QJsonArray{r.x(), r.y(), r.width(), r.height()});
-            }
-            cells.append(c);
-        }
-        man.insert("cells", cells);
-        const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-        QDir().mkpath(dir);
-        const QString path = dir + "/collage-manifest.json";
-        QSaveFile fh(path);
-        if (!fh.open(QIODevice::WriteOnly))
-            return {};
-        fh.write(QJsonDocument(man).toJson(QJsonDocument::Indented));
-        return fh.commit() ? path : QString();
-    }
-
-    void makeCollage()
-    {
-        const QString title = collageTitle_->text().trimmed();
-        if (title.isEmpty()) {
-            statusBar()->showMessage("give the card a name first", 5000);
-            collageTitle_->setFocus();
-            return;
-        }
-        const QString manifest = writeCollageManifest();
-        if (manifest.isEmpty()) {
-            statusBar()->showMessage("collage: the manifest could not be written", 6000);
-            return;
-        }
-        QProcess proc;
-        proc.start("daylapse-index", {"collage-card", "--manifest", manifest});
-        if (!proc.waitForFinished(30000)) {
-            statusBar()->showMessage("collage: the indexer did not answer", 6000);
-            return;
-        }
-        const QString out = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
-        if (proc.exitCode() == 0 && !out.isEmpty()) {
-            statusBar()->showMessage("collage written: " + out, 12000);
-            logEvent("collage " + QFileInfo(out).fileName());
-            // The next card starts blank: a title left in the field becomes the next
-            // card's name, and a crop left behind silently trims an unrelated slide.
-            collageTitle_->clear();
-            collageCrops_.clear();
-            collageNumbers_->setChecked(true);
-            collageCaptions_->setChecked(false);
-            leaveCollage();
-            clearSet();
-        } else {
-            statusBar()->showMessage(
-                "collage failed: "
-                    + QString::fromUtf8(proc.readAllStandardError()).trimmed(), 8000);
         }
     }
 
@@ -7288,21 +7153,13 @@ private:
     bool updatingSlide_ = false;
     QPointer<AnnotateWindow> annotateWin_;
     QPointer<SlidePicker> picker_;
+    QVBoxLayout *previewLay_ = nullptr;
+    QHBoxLayout *previewHeadLay_ = nullptr;
+
     QPushButton *statusCapture_ = nullptr;
     QPushButton *statusDay_ = nullptr;
     QPushButton *statusWidth_ = nullptr;
     QPushButton *statusSel_ = nullptr;
-    CollageView *collageView_ = nullptr;
-    QVBoxLayout *previewLay_ = nullptr;
-    QHBoxLayout *previewHeadLay_ = nullptr;
-    QWidget *collageRow_ = nullptr;
-    QLineEdit *collageTitle_ = nullptr;
-    QCheckBox *collageNumbers_ = nullptr;
-    QCheckBox *collageCaptions_ = nullptr;
-    QPushButton *collageMakeBtn_ = nullptr;
-    QPushButton *collageBackBtn_ = nullptr;
-    bool collageMode_ = false;
-    QHash<QString, QRectF> collageCrops_;
     QPushButton *clearSetBtn_ = nullptr;
     QPushButton *cropBtn_ = nullptr;
     QWidget *cropRow_ = nullptr;

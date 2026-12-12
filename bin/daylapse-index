@@ -1321,6 +1321,9 @@ def cmd_bundle(args) -> int:
                 setattr(args, key, manifest[key])
     sentences = {s.get("frame", ""): (s.get("sentence") or "")
                  for s in manifest.get("slides", [])}
+    # a slide can be trimmed for the page; the archive frame keeps its pixels
+    crops = {s.get("frame", ""): s.get("crop") for s in manifest.get("slides", [])
+             if s.get("crop")}
     paragraph = (manifest.get("paragraph") or getattr(args, "paragraph", "") or "").strip()
     ann_dir = (manifest.get("annotations") or getattr(args, "annotations", "")
                or os.path.join(os.path.expanduser(args.out or ""), "annotations"))
@@ -1379,7 +1382,13 @@ def cmd_bundle(args) -> int:
         ext = (getattr(args, "annotated_format", None) or "jpg") if marked else "jpg"
         dest_name = f"{slug}-{i:02d}-{hhmm.replace(':', '') or 'frame'}.{ext}"
         dest = os.path.join(attach, dest_name)
-        if marked:
+        if not marked and crops.get(path):
+            try:
+                copy_cropped(path, dest, crops[path], args.max_width, args.quality)
+            except Exception as exc:
+                print(f"crop failed for {name}: {exc}", file=sys.stderr)
+                copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
+        elif marked:
             try:
                 render_annotated(path, dest, ann, args.max_width,
                                  getattr(args, "annotated_quality", 88))
@@ -1427,6 +1436,16 @@ def cmd_bundle(args) -> int:
     print(f"  {len(frames)} frames, {os.path.getsize(page)} byte page",
           file=sys.stderr)
     return 0
+
+
+def copy_cropped(src, dst, crop, max_width, quality):
+    """A trimmed copy for the page, written where the note expects it."""
+    from PIL import Image
+    im = Image.open(src).convert("RGB")
+    im = apply_crop(im, crop)
+    if max_width and im.width > max_width:
+        im = im.resize((max_width, round(im.height * max_width / im.width)), Image.LANCZOS)
+    im.save(dst, "JPEG", quality=max(60, min(95, quality)), subsampling=0)
 
 
 def copy_frame(src, dst, mode, max_width, quality):
