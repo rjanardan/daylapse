@@ -3602,7 +3602,12 @@ public:
                                "turned into a note or a card of chosen slides.");
         });
 
-        auto *controlRow = new QHBoxLayout;
+        // The button bar is gone: capture, panes, tasks, interval and width all have
+        // menu entries and Settings. The date selector is the one control that has to
+        // stay visible, so it moves down into the find row.
+        auto *topBar = new QWidget(this);
+        auto *controlRow = new QHBoxLayout(topBar);
+        controlRow->setContentsMargins(0, 0, 0, 0);
         controlRow->setSpacing(6);
 
         startBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), "Start", this);
@@ -3661,7 +3666,7 @@ public:
         // either loses the style's chevron or draws a second frame inside the first,
         // so the inset is made in the text itself, below: the native control keeps
         // its frame and its arrow.
-        controlRow->addWidget(dayCombo_, 0);
+
 
         intervalSpin_ = new QSpinBox(this);
         intervalSpin_->setRange(5, 3600);
@@ -3713,7 +3718,8 @@ public:
                                 "1920 when a diagram has small labels, Screen for the display's "
                                 "own size. Changing it restarts capture.");
         controlRow->addWidget(widthCombo_, 0, Qt::AlignVCenter);
-        outer->addLayout(controlRow);
+        outer->addWidget(topBar);
+        topBar->setVisible(false);          // kept alive: they still own their settings
 
         // ---- find row ------------------------------------------------------------
         // The path is gone: the folder icon stands in for it and carries the path in
@@ -3736,6 +3742,7 @@ public:
         folderBtn_->setFixedWidth(26);
         folderBtn_->setFixedHeight(24);
         leftLay->addWidget(folderBtn_, 0, Qt::AlignVCenter);
+        leftLay->addWidget(dayCombo_, 0, Qt::AlignVCenter);   // the day you are looking at
         leftLay->addStretch(1);
         searchRow->addWidget(searchLeft_, 0);
 
@@ -4596,11 +4603,14 @@ public:
 
 
         // ---- status bar segments: the day's rhythm, one click each --------
-        statusCapture_ = new QPushButton(this);
+        statusCapture_ = new QLabel(this);          // an indicator: a stray click must do nothing
         statusDay_ = new QPushButton(this);
         statusWidth_ = new QLabel(this);           // read-only: a stray click must not reconfigure capture
         statusSel_ = new QPushButton(this);
-        for (QPushButton *b : {statusCapture_, statusDay_, statusSel_}) {
+        statusCapture_->setTextFormat(Qt::RichText);
+        statusCapture_->setStyleSheet("QLabel { padding: 0 8px; }");
+        statusBar()->addPermanentWidget(statusCapture_, 0);
+        for (QPushButton *b : {statusDay_, statusSel_}) {
             b->setFlat(true);
             b->setCursor(Qt::PointingHandCursor);
             b->setStyleSheet("QPushButton { border: none; padding: 0 8px; color: palette(text); }"
@@ -4609,16 +4619,9 @@ public:
         }
         statusWidth_->setStyleSheet("QLabel { padding: 0 8px; color: palette(mid); }");
         statusBar()->addPermanentWidget(statusWidth_, 0);
-        statusCapture_->setToolTip("Click to pause; click again to resume");
         statusDay_->setToolTip("Jump back to today");
         statusWidth_->setToolTip("Capture width — change it in Settings (Ctrl+,)");
         statusSel_->setToolTip("Click to clear the selection");
-        connect(statusCapture_, &QPushButton::clicked, this, [this] {
-            if (state_ == State::Running)
-                pause();
-            else
-                resumeOrStart();
-        });
         connect(statusDay_, &QPushButton::clicked, this, [this] {
             viewDay_ = todayString();
             refreshDays();
@@ -5145,6 +5148,7 @@ private:
         }
         refreshFrames();
         refreshTimeline();
+        refresh();          // the status bar names the day being looked at
     }
 
     // In the collage pane the day selector picks the row, building the collage
@@ -5207,10 +5211,13 @@ private:
         if (statusCapture_) {
             // The interval is a setting, not a control: showing "60 s" here made the
             // state word look like it could be changed, and a stray click misreads as one.
-            statusCapture_->setText(s.state == State::Running
-                                        ? QString::fromUtf8("● capturing")
-                                    : s.state == State::Paused ? QString::fromUtf8("‖ paused")
-                                                               : QString::fromUtf8("■ stopped"));
+            const QString dot = s.state == State::Running ? "#e81123"
+                                : s.state == State::Paused ? "#f6ac28"
+                                                           : "palette(mid)";
+            statusCapture_->setText(
+                QString("<span style='color:%1'>●</span>&nbsp;%2")
+                    .arg(dot, s.state == State::Running ? "capturing"
+                            : s.state == State::Paused ? "paused" : "stopped"));
             statusCapture_->setToolTip(
                 QString("%1 · one frame every %2 s\nClick to %3")
                     .arg(s.state == State::Running ? "capturing"
@@ -7200,7 +7207,7 @@ private:
     QVBoxLayout *previewLay_ = nullptr;
     QHBoxLayout *previewHeadLay_ = nullptr;
 
-    QPushButton *statusCapture_ = nullptr;
+    QLabel *statusCapture_ = nullptr;
     QPushButton *statusDay_ = nullptr;
     QLabel *statusWidth_ = nullptr;
     QPushButton *statusSel_ = nullptr;

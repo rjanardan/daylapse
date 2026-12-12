@@ -616,23 +616,27 @@ Measured on the annotate window: the frame's inner edge sits at x=508 and the fi
 "Hand" at x=516, eight pixels of air. Before the rule was applied in one place, that window's
 font list was written with `padding-left: 8px` in a stylesheet and had none.
 
-### 8.2 Row 1 (controls)
+### 8.2 Row 1 is gone
 
-`Start` (`Ctrl+Return`), `Pause` (`Ctrl+P`), `Stop`; the state word in red (capturing),
-amber (paused) or plain (stopped); `60 s · 4 s ago`; `Tasks (N)`; `Frames` / `Collage`
-(checkable, exactly one on); the day selector; the interval spin box.
+The button bar — start/pause/stop, the pane switches and the folder button, the interval and the
+width — is retired. Each control has a home that matches how often it is used:
 
-The detail text after the state word is written as short tokens (`60 s · 4 s ago`) and
-elides when the row is full. The grabber name and the unit state live in that label's
-tooltip, because they are configuration rather than a live reading. When the systemd
-unit is missing the state word itself says `· no unit` instead of adding a third token
-that would elide.
+| Was on row 1 | Now |
+|---|---|
+| Start / Pause / Stop | **Capture** menu (`Ctrl+Return`, `Ctrl+P`) |
+| Frames / Collages | **View** menu |
+| Tasks (n) | **View → Tasks** |
+| Interval, capture width | **Edit → Settings…** (and the status bar states the width) |
+| Red dot + "Capturing" | the status bar indicator |
 
-**Minimum width matters.** This row decides the window's minimum width. It was 8
-controls plus a path string; the first version pushed the minimum from 1120 to 1168 px,
-because Qt widens the window rather than overlapping. The fix was to replace the word
-"Interval" with a clock glyph and allow the day selector to be narrower. Re-measure
-`xdotool getwindowgeometry` after any change here.
+One control had to stay visible, because looking at a day is navigation rather than an action:
+**the date selector moved into the find row**, beside the folder icon. That row is now the whole
+chrome above the panes — `Folder ▾ · 2026-12-11 · [find] [Search]`.
+
+The widgets still exist (hidden) because two of them own their settings writes: the interval spin
+box and the width combo are the code that writes `interval`/`width` and restarts the capture unit,
+and Settings drives them rather than duplicating that logic. Removing them belongs in the
+workspace pass.
 
 ### 8.3 Row 2 (find)
 
@@ -904,9 +908,11 @@ later it should *prefill* this row, not replace it.
   pause/resume
 ```
 
-- **Clickable**: the capture word (pause/resume), the day (jump back to today), and the selection
-  count (clear the set). Pausing is one key away and reversible; today is a place to return to;
-  clearing a selection destroys nothing.
+- **Not clickable**: the capture indicator. It is a coloured dot and a word — red while capturing,
+  amber while paused, grey while stopped — and nothing else. It reports; pausing has a key
+  (`Ctrl+P`) and a menu entry, so a stray click on the status bar cannot stop the record.
+- **Clickable**: the day (jump back to today) and the selection count (clear the set). Today is a
+  place to return to; clearing a selection destroys nothing.
 - **Read-only**: the interval and the capture width. They are settings that change a handful of
   times a month, and a click that silently reconfigures capture is a worse outcome than a click
   that does nothing. They are stated for the eye, with the interval in the capture segment's
