@@ -1164,6 +1164,25 @@ def fonts_dir() -> str:
     return ""
 
 
+def system_font() -> str:
+    """A real file for the plain face. Pillow does not read fontconfig by name, and its
+    built-in default is a 10 px bitmap: text would be half the size asked for."""
+    try:
+        out = subprocess.run(["fc-match", "-f", "%{file}", "sans"],
+                             capture_output=True, text=True, timeout=5)
+        path = out.stdout.strip()
+        if path and os.path.exists(path):
+            return path
+    except (OSError, subprocess.SubprocessError):
+        pass
+    for path in ("/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                 "/usr/share/fonts/noto/NotoSans-Regular.ttf"):
+        if os.path.exists(path):
+            return path
+    return ""
+
+
 def load_font(kind: str, px: int):
     """The same files the panel loads, so the glyph placed is the glyph in the note."""
     from PIL import ImageFont
@@ -1175,10 +1194,13 @@ def load_font(kind: str, px: int):
                 return ImageFont.truetype(path, px)
             except OSError:
                 pass
-    try:
-        return ImageFont.truetype("DejaVuSans.ttf", px)
-    except OSError:
-        return ImageFont.load_default()
+    path = system_font()
+    if path:
+        try:
+            return ImageFont.truetype(path, px)
+        except OSError:
+            pass
+    return ImageFont.load_default(size=px)
 
 
 def rgb(colour, fallback=(27, 27, 31)):
@@ -1461,11 +1483,23 @@ def render_collage(man: dict, out_path: str) -> None:
 
     cell_w = (width - gap * (cols + 1)) // cols
     cell_h = int(round(cell_w * ratio))
-    height = gap + rows * (cell_h + gap)
-    canvas = Image.new("RGB", (width, height), bg)
+    grid_h = gap + rows * (cell_h + gap)
+
+    # A card can carry a paragraph under it: the course in the reader's own words,
+    # printed with the picture so the two never travel apart.
+    para = (man.get("paragraph") or "").strip()
+    para_lines, para_font = [], None
+    para_h = 0
+    if para:
+        para_font = load_font(man.get("paragraph_font", "sans"), max(14, round(width * 0.0135)))
+        para_lines = wrap_text(para, para_font, width - 2 * gap)
+        line_h = round(max(14, width * 0.0135) * 1.45)
+        para_h = round(gap * 1.2) + line_h * len(para_lines) + gap
+
+    canvas = Image.new("RGB", (width, grid_h + para_h), bg)
     d = ImageDraw.Draw(canvas)
     font = load_font("sans", max(12, round(cell_w * 0.052)))
-    cap_font = load_font("sans", max(10, round(cell_w * 0.032)))
+    cap_font = load_font("sans", max(10, round(cell_w * 0.028)))
 
     for i in range(rows * cols):
         x = gap + (i % cols) * (cell_w + gap)
@@ -1513,7 +1547,9 @@ def render_collage(man: dict, out_path: str) -> None:
                 bb = d.textbbox((0, 0), stamp, font=cap_font)
                 twd, tht = bb[2] - bb[0], bb[3] - bb[1]
                 pad = max(4, round(cell_w * 0.012))
-                bx = x + cell_w - twd - 2 * pad
+                # never let the plate run past the cell, however long the stamp is
+                bx = max(x, x + cell_w - twd - 2 * pad)
+                bx = min(bx, x + cell_w - (twd + 2 * pad))
                 by = y + cell_h - tht - 2 * pad
                 plate = Image.new("RGBA", (twd + 2 * pad, tht + 2 * pad), (0, 0, 0, 0))
                 ImageDraw.Draw(plate).rounded_rectangle(
@@ -1524,8 +1560,31 @@ def render_collage(man: dict, out_path: str) -> None:
                 d.text((bx + pad - bb[0], by + pad - bb[1]), stamp, font=cap_font,
                        fill=(235, 235, 240))
 
+    if para_lines:
+        line_h = round(max(14, width * 0.0135) * 1.45)
+        y = grid_h + round(gap * 1.2)
+        for line in para_lines:
+            d.text((gap, y), line, font=para_font, fill=(228, 228, 236))
+            y += line_h
+
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     canvas.save(out_path, "JPEG", quality=max(60, min(95, quality)), subsampling=0)
+
+
+def wrap_text(text: str, font, max_px: int) -> list[str]:
+    """Greedy wrap measured with the font that will draw it."""
+    lines = []
+    for para in text.split("\n"):
+        words, line = para.split(), ""
+        for w in words:
+            probe = f"{line} {w}".strip()
+            if font.getlength(probe) <= max_px or not line:
+                line = probe
+            else:
+                lines.append(line)
+                line = w
+        lines.append(line)
+    return [ln for ln in lines if ln != ""] or [""]
 
 
 def apply_crop(im, crop):

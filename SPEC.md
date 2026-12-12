@@ -877,6 +877,57 @@ row's `Create collage` then belongs to the card alone.
 - The day Collages pane still lists only the automatic `<day>.png`; named cards live in the same
   folder and are opened from Files. Listing them in the pane is a known gap.
 
+### 8.4c Picking slides from a time range
+
+The frames list shows a time and little else, so choosing slides from it is trial and error:
+you click a row, look, click the next. Both documents therefore have a second way in — a
+two-step window, one per document, sharing step one:
+
+```
+Step 1  From [2026-12-11] [23:45]   to [2026-12-12] [00:35]   max frames [15]   [Show]
+        ┌──────┬──────┬──────┬──────┬──────┐
+        │ ☐    │ ☐    │ ☑    │ ☐    │ ☐    │   a wall of thumbnails, each with its time
+        │ 23:45│ 23:52│ 00:05│ 00:12│ 00:20│
+        └──────┴──────┴──────┴──────┴──────┘
+        41 frames in range · showing 15 · 1 chosen     [All] [None] [Invert]  [Cancel] [Next]
+
+Step 2  notes: Title · opening paragraph · one sentence row per chosen slide · Create note
+        card:  Name · paragraph printed under the card · ☑ numbers ☐ date and time · Create collage
+```
+
+- **The range is two absolute instants**, not a day and a clock range. A class that runs 23:45
+  to 00:35 is one range that happens to cross a folder boundary: the window walks every day
+  between the two dates and keeps frames whose timestamp lies inside, so `2026-12-11 23:45 →
+  2026-12-12 00:35` selects from both days. This is the case that a single day selector cannot
+  express.
+- **`max frames` caps what is drawn**, because a long range would otherwise build thousands of
+  thumbnails. When the range holds more frames than the cap, the window samples evenly across it
+  and keeps both ends; the counter always states the true total, so nothing is hidden.
+- **Step two belongs to the document.** The note asks for a title, an opening paragraph and one
+  sentence per slide; the card asks for a name, a paragraph that is printed *under* the card,
+  and two switches for numbering and dated captions. Sharing step two would put two sets of
+  fields on one screen again — the fault this whole design exists to avoid.
+- **No annotations are invented here.** Step two composes the document from the slides; marks
+  still come from the annotate window, and their sidecars are picked up by the renderer as
+  usual.
+- Both steps can be driven from a shell (`picker`, `picker-range`, `picker-all`, `picker-next`,
+  `picker-title`, `picker-paragraph`, `picker-create`), because a modal window cannot be driven
+  reliably by synthetic clicks.
+
+### 8.4d The status bar carries the daily rhythm
+
+Four segments, each a button, each doing the thing it names:
+
+```
+● capturing 60 s │ 2026-12-12 · 314 frames │ 1600 px │ 5 selected          [message area]
+     pause/resume      jump to today          cycles    clears the set
+```
+
+The rule behind the split: **the status bar carries what is touched many times a day, the menu
+carries what is touched once.** Pause and resume are the common act, so they sit a click away
+in the status bar; `Stop` lives only in the Capture menu, where it cannot be hit by accident.
+The selection segment appears only when something is selected, and clicking it clears the set.
+
 ### 8.5 Preview pane
 
 Title row: `Preview` on the left, `− / Fit / +` on the right, then the frame, then a
@@ -1061,7 +1112,9 @@ one action at a time:
 | Menu | Entries |
 |---|---|
 | **File** | Open archive folder · Open notes folder · Quit |
-| **Edit** | Create note from selection (`Ctrl+N`) · Create collage from selection (`Ctrl+Shift+N`) · Delete frames… (Edit mode) · Clear selection |
+| **Edit** | Delete frames… (Edit mode) · Clear selection · Settings… (`Ctrl+,`) |
+| **Note** | New note from selection (`Ctrl+N`) · New note from a time range… (`Ctrl+Shift+M`) |
+| **Card** | New card from selection (`Ctrl+Shift+N`) · New card from a time range… |
 | **Capture** | Start · Pause · Stop |
 | **View** | Frames · Collages · Zoom fit / in / out |
 | **Help** | Keyboard shortcuts · About |
@@ -1358,6 +1411,12 @@ the archive keeps the option, the page keeps the size.
 ---
 
 ## 13. Pitfalls already paid for
+
+**Qt already owns the property name `frame`.** A `QLineEdit` inherits `QFrame`, and reading
+`property("frame")` on one returns a boolean that has nothing to do with the frame a slide came
+from — the note builder received `"frame": "true"` and failed with `FileNotFoundError: 'true'`.
+Dynamic properties on widgets must use a project prefix (`dlFrame`), or a name Qt reserves will
+answer instead of yours.
 
 **A list rebuild drops the selection.** `refreshFrames()` clears and repopulates the frames
 list every few seconds while capture runs, and a `QListWidget` rebuild discards its selection.

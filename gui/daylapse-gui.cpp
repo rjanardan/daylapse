@@ -2880,6 +2880,519 @@ private:
     bool captions_ = false;
 };
 
+
+// ---- picking slides from a time range -------------------------------------
+// The left pane shows a time and little else, so choosing slides from it is trial and
+// error. This window replaces that with two steps: a range and a wall of thumbnails,
+// then the document's own fields. Notes and cards share step one and part company at
+// step two, because their fields and their purpose are different.
+class SlidePicker : public QDialog
+{
+public:
+    enum class Kind { Notes, Card };
+
+    // Small surface for the probes (and for any future scripted run): the window is
+    // modal, so its buttons cannot be reached by synthetic clicks reliably.
+    void setRange(const QDateTime &from, const QDateTime &to, int max)
+    {
+        fromDate_->setDate(from.date());
+        fromTime_->setTime(from.time());
+        toDate_->setDate(to.date());
+        toTime_->setTime(to.time());
+        maxFrames_->setValue(max);
+        reloadRange();
+    }
+    void selectAllFrames() { setAll(true); }
+    void goNext() { toStepTwo(); }
+    void setTitleText(const QString &t) { title_->setText(t); }
+    void setParagraphText(const QString &t) { paragraph_->setPlainText(t); }
+    void submit() { kind_ == Kind::Notes ? createNote() : createCard(); }
+    int shown() const { return gallery_ ? gallery_->count() : 0; }
+    QString output() const { return lastOut_; }
+    int chosenCount() { return chosen().size(); }
+
+    SlidePicker(Kind kind, QWidget *parent = nullptr) : QDialog(parent), kind_(kind)
+    {
+        setWindowTitle(kind == Kind::Notes ? "New note — pick slides"
+                                           : "New card — pick slides");
+        resize(1080, 760);
+        auto *outer = new QVBoxLayout(this);
+        stack_ = new QStackedWidget(this);
+        outer->addWidget(stack_, 1);
+        stack_->addWidget(buildRangePage());
+        stack_->addWidget(kind == Kind::Notes ? buildNotePage() : buildCardPage());
+        stack_->setCurrentIndex(0);
+        reloadRange();
+    }
+
+private:
+    // ---- step 1 -----------------------------------------------------------
+    QWidget *buildRangePage()
+    {
+        auto *page = new QWidget(this);
+        auto *lay = new QVBoxLayout(page);
+        auto *row = new QHBoxLayout;
+        fromDate_ = new QDateEdit(QDate::currentDate(), page);
+        fromTime_ = new QTimeEdit(QTime(0, 0), page);
+        toDate_ = new QDateEdit(QDate::currentDate(), page);
+        toTime_ = new QTimeEdit(QTime::currentTime(), page);
+        for (QDateEdit *d : {fromDate_, toDate_}) {
+            d->setCalendarPopup(true);
+            d->setDisplayFormat("yyyy-MM-dd");      // the day folders use this, so does the eye
+        }
+        for (QTimeEdit *t : {fromTime_, toTime_})
+            t->setDisplayFormat("HH:mm");
+        maxFrames_ = new QSpinBox(page);
+        maxFrames_->setRange(3, 60);
+        maxFrames_->setValue(15);
+        maxFrames_->setToolTip("How many frames to show, sampled evenly across the range");
+        auto *reload = new QPushButton("Show", page);
+        for (QWidget *w : {static_cast<QWidget *>(fromDate_), static_cast<QWidget *>(fromTime_),
+                           static_cast<QWidget *>(toDate_), static_cast<QWidget *>(toTime_),
+                           static_cast<QWidget *>(maxFrames_),
+                           static_cast<QWidget *>(reload)})
+            w->setFixedHeight(24);
+
+        row->addWidget(new QLabel("From", page));
+        row->addWidget(fromDate_);
+        row->addWidget(fromTime_);
+        row->addSpacing(10);
+        row->addWidget(new QLabel("to", page));
+        row->addWidget(toDate_);
+        row->addWidget(toTime_);
+        row->addSpacing(10);
+        row->addWidget(new QLabel("max frames", page));
+        row->addWidget(maxFrames_);
+        row->addWidget(reload);
+        row->addStretch(1);
+
+        gallery_ = new QListWidget(page);
+        gallery_->setViewMode(QListView::IconMode);
+        gallery_->setIconSize(QSize(168, 94));
+        gallery_->setGridSize(QSize(180, 128));
+        gallery_->setResizeMode(QListView::Adjust);
+        gallery_->setMovement(QListView::Static);
+        gallery_->setSelectionMode(QAbstractItemView::NoSelection);
+        gallery_->setSpacing(4);
+
+        counter_ = new QLabel(page);
+        counter_->setStyleSheet("color: palette(mid);");
+        auto *allBtn = new QPushButton("All", page);
+        auto *noneBtn = new QPushButton("None", page);
+        auto *invertBtn = new QPushButton("Invert", page);
+        auto *cancel = new QPushButton("Cancel", page);
+        nextBtn_ = new QPushButton(kind_ == Kind::Notes ? "Next: sentences" : "Next: the card",
+                                   page);
+        for (QPushButton *b : {allBtn, noneBtn, invertBtn, cancel, nextBtn_})
+            b->setFixedHeight(26);
+        nextBtn_->setDefault(true);
+
+        auto *bar = new QHBoxLayout;
+        bar->addWidget(counter_, 0);
+        bar->addStretch(1);
+        bar->addWidget(allBtn, 0);
+        bar->addWidget(noneBtn, 0);
+        bar->addWidget(invertBtn, 0);
+        bar->addSpacing(12);
+        bar->addWidget(cancel, 0);
+        bar->addWidget(nextBtn_, 0);
+
+        lay->addLayout(row);
+        lay->addWidget(gallery_, 1);
+        lay->addLayout(bar);
+
+        connect(reload, &QPushButton::clicked, this, [this] { reloadRange(); });
+        connect(allBtn, &QPushButton::clicked, this, [this] { setAll(true); });
+        connect(noneBtn, &QPushButton::clicked, this, [this] { setAll(false); });
+        connect(invertBtn, &QPushButton::clicked, this, [this] {
+            for (int i = 0; i < gallery_->count(); ++i) {
+                auto *it = gallery_->item(i);
+                it->setCheckState(it->checkState() == Qt::Checked ? Qt::Unchecked
+                                                                  : Qt::Checked);
+            }
+            updateCounter();
+        });
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        connect(nextBtn_, &QPushButton::clicked, this, [this] { toStepTwo(); });
+        connect(gallery_, &QListWidget::itemChanged, this, [this] { updateCounter(); });
+        return page;
+    }
+
+    void reloadRange()
+    {
+        gallery_->clear();
+        const QDateTime from(fromDate_->date(), fromTime_->time());
+        const QDateTime to(toDate_->date(), toTime_->time());
+        if (to <= from) {
+            counter_->setText("the end of the range is before its start");
+            return;
+        }
+        // Days, not a day: a course that runs 23:45 to 00:35 spans two folders.
+        QList<QPair<qint64, QString>> found;
+        for (QDate d = from.date(); d <= to.date(); d = d.addDays(1)) {
+            const QString dir = framesDir() + "/" + d.toString("yyyy-MM-dd");
+            const auto files = QDir(dir).entryInfoList({"*.jpg"}, QDir::Files, QDir::Name);
+            if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                fprintf(stderr, "picker day %s: dir=%s files=%d\n",
+                        qPrintable(d.toString("yyyy-MM-dd")), qPrintable(dir), int(files.size()));
+            for (const auto &fi : files) {
+                const QDateTime stamp = QDateTime::fromString(fi.completeBaseName(),
+                                                              "yyyyMMdd-HHmmss");
+                if (!stamp.isValid()) {
+                    if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                        fprintf(stderr, "picker bad name %s\n", qPrintable(fi.fileName()));
+                    continue;
+                }
+                const qint64 epoch = stamp.toSecsSinceEpoch();
+                if (epoch < from.toSecsSinceEpoch() || epoch > to.toSecsSinceEpoch()) {
+                    if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+                        fprintf(stderr, "picker skip %s (%lld) from=%lld to=%lld\n",
+                                qPrintable(fi.fileName()), (long long)epoch,
+                                (long long)from.toSecsSinceEpoch(),
+                                (long long)to.toSecsSinceEpoch());
+                    continue;
+                }
+                found << qMakePair(epoch, fi.absoluteFilePath());
+            }
+        }
+        std::sort(found.begin(), found.end(),
+                  [](const auto &a, const auto &b) { return a.first < b.first; });
+        total_ = found.size();
+        if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
+            fprintf(stderr, "picker: %s %s -> %s %s, %d frames across %d days\n",
+                    qPrintable(fromDate_->date().toString("yyyy-MM-dd")),
+                    qPrintable(fromTime_->time().toString("HH:mm")),
+                    qPrintable(toDate_->date().toString("yyyy-MM-dd")),
+                    qPrintable(toTime_->time().toString("HH:mm")),
+                    int(found.size()), from.date().daysTo(to.date()) + 1);
+        const int want = maxFrames_->value();
+        QList<QPair<qint64, QString>> shown = found;
+        if (found.size() > want) {                     // sample evenly, keep both ends
+            shown.clear();
+            for (int i = 0; i < want; ++i) {
+                const int idx = want == 1 ? 0
+                                          : qRound(i * (found.size() - 1) / double(want - 1));
+                shown << found.at(idx);
+            }
+        }
+        for (const auto &f : shown) {
+            auto *it = new QListWidgetItem(gallery_);
+            const QDateTime dt = QDateTime::fromSecsSinceEpoch(f.first);
+            it->setText(dt.toString("HH:mm"));
+            it->setData(Qt::UserRole, f.second);
+            it->setFlags(it->flags() | Qt::ItemIsUserCheckable);
+            it->setCheckState(Qt::Unchecked);
+            QPixmap pm(f.second);
+            if (!pm.isNull())
+                it->setIcon(QIcon(pm.scaled(168, 94, Qt::KeepAspectRatio,
+                                            Qt::SmoothTransformation)));
+            it->setToolTip(dt.toString("yyyy-MM-dd HH:mm"));
+        }
+        updateCounter();
+    }
+
+    void setAll(bool on)
+    {
+        for (int i = 0; i < gallery_->count(); ++i)
+            gallery_->item(i)->setCheckState(on ? Qt::Checked : Qt::Unchecked);
+        updateCounter();
+    }
+
+    void updateCounter()
+    {
+        int checked = 0;
+        for (int i = 0; i < gallery_->count(); ++i)
+            if (gallery_->item(i)->checkState() == Qt::Checked)
+                ++checked;
+        counter_->setText(QString("%1 frames in range · showing %2 · %3 chosen")
+                              .arg(total_)
+                              .arg(gallery_->count())
+                              .arg(checked));
+        if (nextBtn_)
+            nextBtn_->setEnabled(checked > 0);
+    }
+
+    QStringList chosen() const
+    {
+        QStringList out;
+        for (int i = 0; i < gallery_->count(); ++i) {
+            auto *it = gallery_->item(i);
+            if (it->checkState() == Qt::Checked)
+                out << it->data(Qt::UserRole).toString();
+        }
+        return out;
+    }
+
+    // ---- step 2: notes ----------------------------------------------------
+    QWidget *buildNotePage()
+    {
+        auto *page = new QWidget(this);
+        auto *lay = new QVBoxLayout(page);
+        title_ = new QLineEdit(page);
+        title_->setPlaceholderText("Title — it names the page");
+        title_->setFixedHeight(26);
+        paragraph_ = new QPlainTextEdit(page);
+        paragraph_->setPlaceholderText("The paragraph that opens the page");
+        paragraph_->setFixedHeight(84);
+        auto *head = new QHBoxLayout;
+        head->addWidget(new QLabel("Title", page));
+        head->addWidget(title_, 1);
+
+        auto *scroll = new QScrollArea(page);
+        scroll->setWidgetResizable(true);
+        auto *sheet = new QWidget(scroll);
+        sentencesLay_ = new QVBoxLayout(sheet);
+        sentencesLay_->setContentsMargins(0, 0, 0, 0);
+        sentencesLay_->setSpacing(4);
+        sentencesLay_->addStretch(1);
+        scroll->setWidget(sheet);
+
+        auto *back = new QPushButton("Back", page);
+        auto *cancel = new QPushButton("Cancel", page);
+        auto *make = new QPushButton("Create note", page);
+        for (QPushButton *b : {back, cancel, make})
+            b->setFixedHeight(26);
+        make->setDefault(true);
+        auto *bar = new QHBoxLayout;
+        bar->addStretch(1);
+        bar->addWidget(back, 0);
+        bar->addWidget(cancel, 0);
+        bar->addWidget(make, 0);
+
+        lay->addLayout(head);
+        lay->addWidget(new QLabel("Opening paragraph", page));
+        lay->addWidget(paragraph_);
+        lay->addWidget(new QLabel("One sentence per slide", page));
+        lay->addWidget(scroll, 1);
+        lay->addLayout(bar);
+
+        connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(0); });
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        connect(make, &QPushButton::clicked, this, [this] { createNote(); });
+        return page;
+    }
+
+    // ---- step 2: card -----------------------------------------------------
+    QWidget *buildCardPage()
+    {
+        auto *page = new QWidget(this);
+        auto *lay = new QVBoxLayout(page);
+        title_ = new QLineEdit(page);
+        title_->setPlaceholderText("Name this card — it becomes the file name");
+        title_->setFixedHeight(26);
+        paragraph_ = new QPlainTextEdit(page);
+        paragraph_->setPlaceholderText("A paragraph for the whole card — printed below it");
+        paragraph_->setFixedHeight(96);
+        numbers_ = new QCheckBox("slide numbers", page);
+        numbers_->setChecked(true);
+        captions_ = new QCheckBox("date and time", page);
+        preview_ = new CollageView(page);
+        preview_->setMinimumHeight(240);
+
+        auto *back = new QPushButton("Back", page);
+        auto *cancel = new QPushButton("Cancel", page);
+        auto *make = new QPushButton("Create collage", page);
+        for (QPushButton *b : {back, cancel, make})
+            b->setFixedHeight(26);
+        make->setDefault(true);
+        auto *bar = new QHBoxLayout;
+        bar->addWidget(numbers_, 0);
+        bar->addWidget(captions_, 0);
+        bar->addStretch(1);
+        bar->addWidget(back, 0);
+        bar->addWidget(cancel, 0);
+        bar->addWidget(make, 0);
+
+        lay->addWidget(new QLabel("Name", page));
+        lay->addWidget(title_);
+        lay->addWidget(new QLabel("Paragraph printed under the card", page));
+        lay->addWidget(paragraph_);
+        lay->addWidget(preview_, 1);
+        lay->addLayout(bar);
+
+        connect(numbers_, &QCheckBox::toggled, this, [this] { refreshPreview(); });
+        connect(captions_, &QCheckBox::toggled, this, [this] { refreshPreview(); });
+        connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(0); });
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        connect(make, &QPushButton::clicked, this, [this] { createCard(); });
+        return page;
+    }
+
+    void refreshPreview()
+    {
+        if (preview_)
+            preview_->setData(chosen(), {}, numbers_->isChecked(), captions_->isChecked());
+    }
+
+    void toStepTwo()
+    {
+        const QStringList picked = chosen();
+        if (picked.isEmpty())
+            return;
+        if (kind_ == Kind::Notes) {
+            // One row per slide, in the order they will appear on the page.
+            while (QLayoutItem *item = sentencesLay_->takeAt(0)) {
+                if (item->widget())
+                    item->widget()->deleteLater();
+                delete item;
+            }
+            for (const QString &path : picked) {
+                auto *row = new QWidget(this);
+                auto *l = new QHBoxLayout(row);
+                l->setContentsMargins(0, 0, 0, 0);
+                const QString name = QFileInfo(path).completeBaseName();
+                const QString time = name.section('-', -1).left(4);
+                auto *tag = new QLabel(time.left(2) + ":" + time.mid(2, 2), row);
+                tag->setFixedWidth(44);
+                tag->setStyleSheet("color: palette(mid);");
+                auto *field = new QLineEdit(row);
+                field->setPlaceholderText("What this slide shows, in one sentence");
+                field->setFixedHeight(24);
+                // not "frame": QFrame already has a property by that name
+                field->setProperty("dlFrame", path);
+                l->addWidget(tag);
+                l->addWidget(field, 1);
+                sentencesLay_->addWidget(row);
+            }
+            sentencesLay_->addStretch(1);
+        } else {
+            refreshPreview();
+        }
+        stack_->setCurrentIndex(1);
+        title_->setFocus();
+    }
+
+    QString manifestPath(const QString &name) const
+    {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        QDir().mkpath(dir);
+        return dir + "/" + name;
+    }
+
+    bool writeJson(const QString &path, const QJsonObject &obj) const
+    {
+        QSaveFile fh(path);
+        if (!fh.open(QIODevice::WriteOnly))
+            return false;
+        fh.write(QJsonDocument(obj).toJson(QJsonDocument::Indented));
+        return fh.commit();
+    }
+
+    void createNote()
+    {
+        const QString title = title_->text().trimmed();
+        if (title.isEmpty()) {
+            QMessageBox::information(this, "New note", "Give the page a title first.");
+            title_->setFocus();
+            return;
+        }
+        QJsonObject man;
+        man.insert("title", title);
+        man.insert("out", notesDir());
+        man.insert("annotations", notesDir() + "/annotations");
+        man.insert("link_style", configValue("note_link_style", "wiki"));
+        man.insert("copy_mode", configValue("note_copy_mode", "downscaled"));
+        man.insert("max_width", configInt("note_max_width", 1280));
+        man.insert("quality", configInt("note_quality", 75));
+        const QString para = paragraph_->toPlainText().trimmed();
+        if (!para.isEmpty())
+            man.insert("paragraph", para);
+        QJsonArray slides;
+        for (int i = 0; i < sentencesLay_->count(); ++i) {
+            auto *row = sentencesLay_->itemAt(i)->widget();
+            if (!row)
+                continue;
+            auto *field = row->findChild<QLineEdit *>();
+            if (!field)
+                continue;
+            QJsonObject s;
+            s.insert("frame", field->property("dlFrame").toString());
+            const QString sentence = field->text().trimmed();
+            if (!sentence.isEmpty())
+                s.insert("sentence", sentence);
+            slides.append(s);
+        }
+        man.insert("slides", slides);
+        const QString path = manifestPath("picker-note.json");
+        if (!writeJson(path, man)) {
+            QMessageBox::warning(this, "New note", "The manifest could not be written.");
+            return;
+        }
+        QProcess proc;
+        proc.start("daylapse-index", {"bundle", "--manifest", path});
+        if (!proc.waitForFinished(60000) || proc.exitCode() != 0) {
+            QMessageBox::warning(this, "New note",
+                                 QString::fromUtf8(proc.readAllStandardError()).trimmed());
+            return;
+        }
+        lastOut_ = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        accept();
+    }
+
+    void createCard()
+    {
+        const QString title = title_->text().trimmed();
+        if (title.isEmpty()) {
+            QMessageBox::information(this, "New card", "Name the card first.");
+            title_->setFocus();
+            return;
+        }
+        QJsonObject man;
+        man.insert("v", 1);
+        man.insert("title", title);
+        man.insert("day", fromDate_->date().toString("yyyy-MM-dd"));
+        man.insert("grid", "auto");
+        man.insert("width", configInt("collage_width", 2400));
+        man.insert("quality", configInt("collage_quality", 88));
+        man.insert("numbers", numbers_->isChecked());
+        man.insert("captions", captions_->isChecked());
+        man.insert("out", collagesDir());
+        const QString para = paragraph_->toPlainText().trimmed();
+        if (!para.isEmpty())
+            man.insert("paragraph", para);
+        QJsonArray cells;
+        for (const QString &path : chosen()) {
+            QJsonObject c;
+            c.insert("frame", path);
+            cells.append(c);
+        }
+        man.insert("cells", cells);
+        const QString path = manifestPath("picker-card.json");
+        if (!writeJson(path, man)) {
+            QMessageBox::warning(this, "New card", "The manifest could not be written.");
+            return;
+        }
+        QProcess proc;
+        proc.start("daylapse-index", {"collage-card", "--manifest", path});
+        if (!proc.waitForFinished(60000) || proc.exitCode() != 0) {
+            QMessageBox::warning(this, "New card",
+                                 QString::fromUtf8(proc.readAllStandardError()).trimmed());
+            return;
+        }
+        lastOut_ = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        accept();
+    }
+
+    Kind kind_;
+    QStackedWidget *stack_ = nullptr;
+    QDateEdit *fromDate_ = nullptr;
+    QDateEdit *toDate_ = nullptr;
+    QTimeEdit *fromTime_ = nullptr;
+    QTimeEdit *toTime_ = nullptr;
+    QSpinBox *maxFrames_ = nullptr;
+    QListWidget *gallery_ = nullptr;
+    QLabel *counter_ = nullptr;
+    QPushButton *nextBtn_ = nullptr;
+    QLineEdit *title_ = nullptr;
+    QPlainTextEdit *paragraph_ = nullptr;
+    QVBoxLayout *sentencesLay_ = nullptr;
+    QCheckBox *numbers_ = nullptr;
+    QCheckBox *captions_ = nullptr;
+    CollageView *preview_ = nullptr;
+    int total_ = 0;
+    QString lastOut_;
+};
+
 class MainWindow : public QMainWindow
 {
 public:
@@ -2913,7 +3426,10 @@ public:
         fileMenu->addAction("Quit", this, [] { QApplication::quit(); }, QKeySequence::Quit);
 
         QMenu *editMenu = menus->addMenu("&Edit");
-        editMenu->addAction("Create note from selection", this, [this] {
+        // Each document gets its own menu: a new note field belongs here, a new card
+        // switch belongs there, and neither can leak into the other's workspace.
+        QMenu *noteMenu = menus->addMenu("&Note");
+        noteMenu->addAction("New note from selection", this, [this] {
             if (film_->paths().size() < 2) {
                 statusBar()->showMessage("select at least two slides first", 4000);
                 return;
@@ -2922,9 +3438,25 @@ public:
                 leaveCollage();
             noteTitle_->setFocus();
         }, QKeySequence("Ctrl+N"));
-        editMenu->addAction("Create collage from selection", this, [this] { enterCollage(); },
+        noteMenu->addAction("New note from a time range…", this, [this] {
+            SlidePicker picker(SlidePicker::Kind::Notes, this);
+            if (picker.exec() == QDialog::Accepted && !picker.output().isEmpty()) {
+                statusBar()->showMessage("note written: " + picker.output(), 12000);
+                logEvent("note " + QFileInfo(picker.output()).fileName());
+            }
+        }, QKeySequence("Ctrl+Shift+M"));
+
+        QMenu *cardMenu = menus->addMenu("&Card");
+        cardMenu->addAction("New card from selection", this, [this] { enterCollage(); },
                             QKeySequence("Ctrl+Shift+N"));
-        editMenu->addSeparator();
+        cardMenu->addAction("New card from a time range…", this, [this] {
+            SlidePicker picker(SlidePicker::Kind::Card, this);
+            if (picker.exec() == QDialog::Accepted && !picker.output().isEmpty()) {
+                statusBar()->showMessage("collage written: " + picker.output(), 12000);
+                logEvent("collage " + QFileInfo(picker.output()).fileName());
+            }
+        });
+
         editMenu->addAction("Delete frames…", this, [this] {
             editBtn_->setChecked(!editBtn_->isChecked());
         });
@@ -3731,6 +4263,31 @@ public:
                     }
                     else if (cmd == "collage-create") makeCollage();
                     else if (cmd == "settings-open") openSettings();
+                    else if (cmd.startsWith("picker\t")) {
+                        auto *pk = new SlidePicker(
+                            cmd.mid(7) == "card" ? SlidePicker::Kind::Card
+                                                 : SlidePicker::Kind::Notes, this);
+                        pk->setAttribute(Qt::WA_DeleteOnClose);
+                        picker_ = pk;
+                        pk->show();
+                    }
+                    else if (cmd.startsWith("picker-range\t") && picker_) {
+                        const QStringList f = cmd.mid(13).split(",");
+                        if (f.size() >= 5)
+                            picker_->setRange(
+                                QDateTime(QDate::fromString(f[0], "yyyy-MM-dd"),
+                                          QTime::fromString(f[1], "HH:mm")),
+                                QDateTime(QDate::fromString(f[2], "yyyy-MM-dd"),
+                                          QTime::fromString(f[3], "HH:mm")),
+                                f[4].toInt());
+                    }
+                    else if (cmd == "picker-all" && picker_) picker_->selectAllFrames();
+                    else if (cmd == "picker-next" && picker_) picker_->goNext();
+                    else if (cmd.startsWith("picker-title\t") && picker_)
+                        picker_->setTitleText(cmd.mid(13));
+                    else if (cmd.startsWith("picker-paragraph\t") && picker_)
+                        picker_->setParagraphText(cmd.mid(17));
+                    else if (cmd == "picker-create" && picker_) picker_->submit();
                     else if (cmd.startsWith("annotate-style\t") && annotateWin_) {
                         const QStringList f = cmd.mid(15).split(",");
                         annotateWin_->setStyle(f.value(0), f.value(1), f.value(2),
@@ -3991,6 +4548,42 @@ public:
                     refresh();
                 });
 
+
+        // ---- status bar segments: the day's rhythm, one click each --------
+        statusCapture_ = new QPushButton(this);
+        statusDay_ = new QPushButton(this);
+        statusWidth_ = new QPushButton(this);
+        statusSel_ = new QPushButton(this);
+        for (QPushButton *b : {statusCapture_, statusDay_, statusWidth_, statusSel_}) {
+            b->setFlat(true);
+            b->setCursor(Qt::PointingHandCursor);
+            b->setStyleSheet("QPushButton { border: none; padding: 0 8px; color: palette(text); }"
+                             "QPushButton:hover { background: palette(midlight); border-radius: 4px; }");
+            statusBar()->addPermanentWidget(b, 0);
+        }
+        statusCapture_->setToolTip("Click to pause; click again to resume");
+        statusDay_->setToolTip("Jump back to today");
+        statusWidth_->setToolTip("Cycle capture width: 1600 → 1920 → 1280");
+        statusSel_->setToolTip("Click to clear the selection");
+        connect(statusCapture_, &QPushButton::clicked, this, [this] {
+            if (state_ == State::Running)
+                pause();
+            else
+                resumeOrStart();
+        });
+        connect(statusDay_, &QPushButton::clicked, this, [this] {
+            viewDay_ = todayString();
+            refreshDays();
+            refreshFrames(true);
+        });
+        connect(statusWidth_, &QPushButton::clicked, this, [this] {
+            const int now = configInt("width", 1600);
+            const int next = now == 1600 ? 1920 : now == 1920 ? 1280 : 1600;
+            const int idx = widthCombo_->findData(next);
+            if (idx >= 0)
+                widthCombo_->setCurrentIndex(idx);      // writes the key and restarts
+        });
+        connect(statusSel_, &QPushButton::clicked, this, [this] { clearSet(); });
 
         viewDay_ = todayString();
         refresh();
@@ -4570,6 +5163,22 @@ private:
         actPause_->setEnabled(s.state == State::Running);
         actStop_->setEnabled(s.state != State::Stopped);
 
+        if (statusCapture_) {
+            statusCapture_->setText(s.state == State::Running
+                                        ? QString::fromUtf8("● capturing %1 s")
+                                              .arg(intervalSpin_->value())
+                                    : s.state == State::Paused ? QString::fromUtf8("‖ paused")
+                                                               : QString::fromUtf8("■ stopped"));
+            statusCapture_->setToolTip(s.state == State::Running ? "Click to pause"
+                                                                : "Click to start or resume");
+            const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
+            statusDay_->setText(QString("%1 · %2 frames").arg(day).arg(s.framesToday));
+            const int w = configInt("width", 1600);
+            statusWidth_->setText(w > 0 ? QString("%1 px").arg(w) : QString("screen"));
+            const int chosen = selectedPaths().size();
+            statusSel_->setVisible(chosen > 0);
+            statusSel_->setText(QString("%1 selected").arg(chosen));
+        }
         tray_->setIcon(stateIcon(s.state));
         setWindowIcon(stateIcon(s.state));
         setWindowTitle(QString("daylapse — %1").arg(stateText));
@@ -6678,6 +7287,11 @@ private:
     QHash<QString, QString> sentences_;
     bool updatingSlide_ = false;
     QPointer<AnnotateWindow> annotateWin_;
+    QPointer<SlidePicker> picker_;
+    QPushButton *statusCapture_ = nullptr;
+    QPushButton *statusDay_ = nullptr;
+    QPushButton *statusWidth_ = nullptr;
+    QPushButton *statusSel_ = nullptr;
     CollageView *collageView_ = nullptr;
     QVBoxLayout *previewLay_ = nullptr;
     QHBoxLayout *previewHeadLay_ = nullptr;

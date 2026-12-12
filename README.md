@@ -119,10 +119,28 @@ The pane shows one action for the mode it is in, so choosing a document is a men
 | Menu | What is there |
 |---|---|
 | **File** | open the archive or the notes folder, quit |
-| **Edit** | create a note (`Ctrl+N`) or a collage (`Ctrl+Shift+N`) from the selection; delete frames; clear the selection; **Settings…** (`Ctrl+,`) |
+| **Edit** | delete frames; clear the selection; **Settings…** (`Ctrl+,`) |
+| **Note** | new note from the selection (`Ctrl+N`) or from a time range (`Ctrl+Shift+M`) |
+| **Card** | new card from the selection (`Ctrl+Shift+N`) or from a time range |
 | **Capture** | start, pause, stop |
 | **View** | frames, collages, zoom |
 | **Help** | keyboard shortcuts, about |
+
+## Picking slides from a time range
+
+Choosing slides by scrolling the frames list means clicking each one to see what it holds. Both
+documents have a second way in — **Note → New note from a time range…** or **Card → New card from
+a time range…** — which is two steps:
+
+1. **A range and a wall of thumbnails.** From and to are *date and time*, so a class that runs
+   23:45 to 00:35 is one range spanning two day folders. `max frames` (15 by default) caps the
+   wall; the counter tells you how many frames the range really holds. Tick the slides you want.
+2. **The document's own fields.** A note asks for a title, an opening paragraph and one sentence
+   per slide. A card asks for a name, a paragraph printed *under* the card, and switches for
+   numbering and dated captions.
+
+The two documents never share step two: their fields and purposes are different, and each will
+grow more of its own.
 
 ## Settings
 
