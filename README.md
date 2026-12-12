@@ -141,6 +141,10 @@ Marks are stored as data in `<notes dir>/annotations/<frame>.json`, so nothing i
 the archive frame, a mark can be undone, and the note is rendered fresh from the original. One
 slide can carry as many arrows and labels as it needs.
 
+Annotated slides are copied as JPEG at quality 88 (196 kB on a dense 1280-wide screen, against
+128 kB for the same slide unmarked). `note_annotated_format=png` keeps the writing perfectly
+crisp at about 451 kB a slide.
+
 Two faces, `hand` and `script`, ship in `assets/fonts/` under the OFL licence, and
 `make install` puts them in `~/.local/share/daylapse/fonts` so the panel and the note renderer
 draw the same glyphs.

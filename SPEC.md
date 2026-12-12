@@ -715,9 +715,15 @@ in both programs: `DAYLAPSE_FONTS`, `~/.local/share/daylapse/fonts`,
 **How a mark becomes a picture.** `bundle` opens the original frame, opens the sidecar, and
 draws onto a copy with Pillow at the note's width: arrow shaft plus head (head 1.7 % of width,
 shaft 0.45 %, shortened by 0.8 head so the tip reads as one stroke), then each label — plate
-first, then text measured with `multiline_textbbox` so the plate hugs the glyphs. The result is
-written as **PNG** (text stays crisp), while unmarked slides keep the JPEG the copy settings
-produce. If Pillow is missing or the render fails, the page is still written with a plain copy
+first, then text measured with `multiline_textbbox` so the plate hugs the glyphs. The result
+is written as **JPEG quality 88, subsampling 4:4:4** by default; `--annotated-format png`
+(`note_annotated_format=png`) keeps the text perfectly crisp at 3–4× the bytes. Unmarked slides
+keep plain JPEG copies.
+
+Measured on a dense real screen at 1280 wide: PNG 451 kB, JPEG 88 with 4:4:4 196 kB, JPEG 88
+with default subsampling 155 kB, JPEG 82 128 kB. At quality 88 the handwriting is crisp with no
+visible ringing around the glyphs, and the plate hides what JPEG does to a text edge. Against a
+1 GB allowance that is ~2 MB per ten-slide note instead of ~4.5 MB. If Pillow is missing or the render fails, the page is still written with a plain copy
 and a line on stderr — a note is never lost to a drawing.
 
 **The handover.** `Create note` writes one manifest and calls

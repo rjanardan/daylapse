@@ -4698,6 +4698,8 @@ private:
         man.insert("copy_mode", configValue("note_copy_mode", "downscaled"));
         man.insert("max_width", configInt("note_max_width", 1280));
         man.insert("quality", configInt("note_quality", 75));
+        man.insert("annotated_format", configValue("note_annotated_format", "jpg"));
+        man.insert("annotated_quality", configInt("note_annotated_quality", 88));
         if (!noteParagraph_.isEmpty())
             man.insert("paragraph", noteParagraph_);
         QJsonArray slides;

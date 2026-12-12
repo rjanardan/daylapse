@@ -1210,7 +1210,8 @@ def has_marks(ann: dict) -> bool:
     return bool(ann.get("arrows") or ann.get("labels"))
 
 
-def render_annotated(src: str, dst: str, ann: dict, max_width: int) -> None:
+def render_annotated(src: str, dst: str, ann: dict, max_width: int,
+                     quality: int = 88) -> None:
     """Draw the marks onto a copy of the frame, at the note's width."""
     from PIL import Image, ImageDraw
     im = Image.open(src).convert("RGBA")
@@ -1270,7 +1271,10 @@ def render_annotated(src: str, dst: str, ann: dict, max_width: int) -> None:
     if dst.lower().endswith(".png"):
         out.save(dst, "PNG", optimize=True)
     else:
-        out.save(dst, "JPEG", quality=88)
+        # Measured on a dense screen at 1280: PNG 451 kB, JPEG 88 155 kB, JPEG 82
+        # 128 kB, with the handwriting still crisp at 88. The plate hides most of
+        # the ringing that JPEG puts around glyphs.
+        out.save(dst, "JPEG", quality=max(60, min(95, quality)), subsampling=0)
 
 
 def cmd_bundle(args) -> int:
@@ -1290,7 +1294,7 @@ def cmd_bundle(args) -> int:
             print(f"unreadable manifest: {exc}", file=sys.stderr)
             return 2
         for key in ("title", "day", "stamp", "out", "link_style", "copy_mode",
-                    "max_width", "quality"):
+                    "max_width", "quality", "annotated_format", "annotated_quality"):
             if manifest.get(key) not in (None, ""):
                 setattr(args, key, manifest[key])
     sentences = {s.get("frame", ""): (s.get("sentence") or "")
@@ -1350,12 +1354,13 @@ def cmd_bundle(args) -> int:
         times.append(hhmm)
         ann = load_sidecar(ann_dir, path)
         marked = has_marks(ann)
-        ext = "png" if marked else "jpg"
+        ext = (getattr(args, "annotated_format", None) or "jpg") if marked else "jpg"
         dest_name = f"{slug}-{i:02d}-{hhmm.replace(':', '') or 'frame'}.{ext}"
         dest = os.path.join(attach, dest_name)
         if marked:
             try:
-                render_annotated(path, dest, ann, args.max_width)
+                render_annotated(path, dest, ann, args.max_width,
+                                 getattr(args, "annotated_quality", 88))
             except Exception as exc:                 # keep the page, say what failed
                 print(f"annotation render failed for {name}: {exc}", file=sys.stderr)
                 copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
@@ -1969,6 +1974,9 @@ def main() -> int:
     pb.add_argument("--manifest", help="JSON from the panel: title, paragraph, slides")
     pb.add_argument("--paragraph", default="", help="the note's opening paragraph")
     pb.add_argument("--annotations", default="", help="folder of per-frame sidecars")
+    pb.add_argument("--annotated-format", choices=["jpg", "png"], default="jpg",
+                    help="jpg keeps the page small; png keeps text crisp at 3-4x the bytes")
+    pb.add_argument("--annotated-quality", type=int, default=88)
     pb.set_defaults(func=cmd_bundle)
 
     pf = sub.add_parser("forget",
