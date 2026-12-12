@@ -1846,7 +1846,10 @@ static QString dlFontFamily(const QString &key)
 class AnnView : public QGraphicsView
 {
 public:
-    std::function<void(QPointF, bool released)> onPoint;
+    // kind: 0 = press, 1 = move, 2 = release; the window decides what each means
+    std::function<void(QPointF, int)>    onMouse;
+    std::function<void(QPointF)>         onHover;
+    std::function<void(int)>             onKey;
 
     explicit AnnView(QWidget *parent = nullptr) : QGraphicsView(parent)
     {
@@ -1855,27 +1858,51 @@ public:
         setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
         setDragMode(QGraphicsView::NoDrag);
         setMouseTracking(true);
+        setFocusPolicy(Qt::StrongFocus);
         setFrameShape(QFrame::NoFrame);
     }
 
 protected:
     void mousePressEvent(QMouseEvent *ev) override
     {
-        if (ev->button() == Qt::LeftButton && onPoint) {
-            onPoint(mapToScene(ev->pos()), false);
+        if (ev->button() == Qt::LeftButton) {
+            if (onMouse)
+                onMouse(mapToScene(ev->pos()), 0);
             ev->accept();
             return;
         }
         QGraphicsView::mousePressEvent(ev);
     }
+    void mouseMoveEvent(QMouseEvent *ev) override
+    {
+        if (onHover)
+            onHover(mapToScene(ev->pos()));
+        if (ev->buttons() & Qt::LeftButton) {
+            if (onMouse)
+                onMouse(mapToScene(ev->pos()), 1);
+            ev->accept();
+            return;
+        }
+        QGraphicsView::mouseMoveEvent(ev);
+    }
     void mouseReleaseEvent(QMouseEvent *ev) override
     {
-        if (ev->button() == Qt::LeftButton && onPoint) {
-            onPoint(mapToScene(ev->pos()), true);
+        if (ev->button() == Qt::LeftButton) {
+            if (onMouse)
+                onMouse(mapToScene(ev->pos()), 2);
             ev->accept();
             return;
         }
         QGraphicsView::mouseReleaseEvent(ev);
+    }
+    void keyPressEvent(QKeyEvent *ev) override
+    {
+        if (onKey && (ev->key() == Qt::Key_Delete || ev->key() == Qt::Key_Backspace)) {
+            onKey(ev->key());
+            ev->accept();
+            return;
+        }
+        QGraphicsView::keyPressEvent(ev);
     }
     void wheelEvent(QWheelEvent *ev) override
     {
@@ -1885,6 +1912,12 @@ protected:
     }
 };
 
+// ---- annotating a slide ---------------------------------------------------
+// Marks are kept as data, in fractions of the picture, so the same file draws them
+// at 1600 in the panel and at 1280 in the note, and so a wrong mark can be undone.
+// Three tools: arrow, label, and a select/hand mode that moves what is already there —
+// a pointer drawn to the wrong word is the common case, so adjusting had to be a drag,
+// not a redraw.
 class AnnotateWindow : public QDialog
 {
 public:
@@ -1894,7 +1927,8 @@ public:
         : QDialog(parent), framePath_(framePath)
     {
         setWindowTitle("Annotate — " + QFileInfo(framePath).fileName());
-        resize(1200, 800);
+        setWindowFlag(Qt::WindowMaximizeButtonHint, true);
+        resize(1200, 820);
         image_ = QPixmap(framePath);
         if (image_.isNull()) {
             QMessageBox::warning(this, "Annotate", "This frame could not be read.");
@@ -1908,13 +1942,14 @@ public:
         bar->setSpacing(6);
         arrowBtn_ = new QPushButton(QString::fromUtf8("↗ Arrow"), this);
         textBtn_ = new QPushButton("T Text", this);
-        for (QPushButton *b : {arrowBtn_, textBtn_})
+        for (QPushButton *b : {arrowBtn_, textBtn_}) {
             b->setCheckable(true);
-        textBtn_->setChecked(true);
-        arrowBtn_->setFixedHeight(26);
-        textBtn_->setFixedHeight(26);
-        arrowBtn_->setToolTip("Drag from the label to the thing it points at (A)");
-        textBtn_->setToolTip("Click where the label should start, then type (T)");
+            b->setFixedHeight(26);
+        }
+        arrowBtn_->setToolTip("Drag from the label to the thing it points at; click again to stop (A)");
+        textBtn_->setToolTip("Click where the label should start, then type; click again to stop (T)");
+        toolHint_ = new QLabel("Move: drag a label, or an arrow's ends", this);
+        toolHint_->setStyleSheet("color: palette(mid);");
 
         fontCombo_ = new QComboBox(this);
         fontCombo_->addItem("Sans", "sans");
@@ -1922,20 +1957,22 @@ public:
         fontCombo_->addItem("Script", "script");
         fontCombo_->setCurrentIndex(1);
         fontCombo_->setFixedHeight(26);
-        fontCombo_->setStyleSheet("QComboBox { padding-left: 6px; }");
+        fontCombo_->setMinimumWidth(96);
+        // The text needs air on both sides, the way the day selector does.
+        fontCombo_->setStyleSheet("QComboBox { padding-left: 8px; } "
+                                  "QComboBox QAbstractItemView { padding-left: 6px; }");
 
         textColorBtn_ = new QPushButton("Text", this);
         plateBtn_ = new QPushButton("Plate", this);
         plateNone_ = new QCheckBox("no plate", this);
-        for (QWidget *w : {static_cast<QWidget *>(textColorBtn_), static_cast<QWidget *>(plateBtn_)})
-            w->setFixedHeight(26);
-        textColorBtn_->setToolTip("Colour of the writing");
+        textColorBtn_->setFixedHeight(26);
+        plateBtn_->setFixedHeight(26);
+        textColorBtn_->setToolTip("Colour of the writing; arrows use it too");
         plateBtn_->setToolTip("Colour of the plate behind the writing");
         plateNone_->setToolTip("Write straight on the slide, with no plate");
         paintSwatch();
 
         undoBtn_ = new QPushButton(QString::fromUtf8("↶ Undo"), this);
-        undoBtn_->setFixedHeight(26);
         doneBtn_ = new QPushButton("Done", this);
         cancelBtn_ = new QPushButton("Cancel", this);
         for (QPushButton *b : {undoBtn_, doneBtn_, cancelBtn_})
@@ -1944,7 +1981,9 @@ public:
 
         bar->addWidget(arrowBtn_, 0);
         bar->addWidget(textBtn_, 0);
-        bar->addSpacing(8);
+        bar->addSpacing(6);
+        bar->addWidget(toolHint_, 0);
+        bar->addSpacing(10);
         bar->addWidget(fontCombo_, 0);
         bar->addWidget(textColorBtn_, 0);
         bar->addWidget(plateBtn_, 0);
@@ -1962,16 +2001,27 @@ public:
         lay->addLayout(bar);
         lay->addWidget(view_, 1);
 
-        view_->onPoint = [this](QPointF pt, bool released) { pointAt(pt, released); };
-        connect(arrowBtn_, &QPushButton::clicked, this, [this] { setTool(true); });
-        connect(textBtn_, &QPushButton::clicked, this, [this] { setTool(false); });
+        view_->onMouse = [this](QPointF pt, int kind) { onMouse(pt, kind); };
+        view_->onHover = [this](QPointF pt) { onHover(pt); };
+        view_->onKey = [this](int) { removeSelected(); };
+
+        connect(arrowBtn_, &QPushButton::clicked, this, [this] {
+            setTool(tool_ == Tool::Arrow ? Tool::Select : Tool::Arrow);
+        });
+        connect(textBtn_, &QPushButton::clicked, this, [this] {
+            setTool(tool_ == Tool::Text ? Tool::Select : Tool::Text);
+        });
         connect(fontCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { font_ = fontCombo_->currentData().toString(); });
         connect(textColorBtn_, &QPushButton::clicked, this, [this] {
-            const QColor c = QColorDialog::getColor(textColor_, this, "Text colour");
+            const QColor c = QColorDialog::getColor(textColor_, this, "Ink colour");
             if (c.isValid()) {
                 textColor_ = c;
                 paintSwatch();
+                if (selected_ >= 0 && !marks_[selected_].arrow) {
+                    marks_[selected_].color = c.name();
+                    rebuild();
+                }
             }
         });
         connect(plateBtn_, &QPushButton::clicked, this, [this] {
@@ -1984,8 +2034,10 @@ public:
         });
         connect(plateNone_, &QCheckBox::toggled, this, [this] { paintSwatch(); });
         connect(undoBtn_, &QPushButton::clicked, this, [this] {
-            if (!marks_.isEmpty())
+            if (!marks_.isEmpty()) {
                 marks_.removeLast();
+                selected_ = -1;
+            }
             rebuild();
         });
         connect(doneBtn_, &QPushButton::clicked, this, [this] {
@@ -2025,6 +2077,7 @@ public:
         m.color = textColor_.name();
         m.font = font_;
         marks_ << m;
+        selected_ = marks_.size() - 1;
         rebuild();
     }
 
@@ -2042,6 +2095,7 @@ public:
         m.alpha = alpha_;
         m.size = size_;
         marks_ << m;
+        selected_ = marks_.size() - 1;
         rebuild();
     }
 
@@ -2050,6 +2104,8 @@ public:
     QSize imageSize() const { return image_.size(); }
 
     void saveNow() { save(); }
+
+    int markCountPublic() const { return marks_.size(); }
 
     void loadExisting()
     {
@@ -2106,6 +2162,8 @@ protected:
     }
 
 private:
+    enum class Tool { Select, Arrow, Text };
+
     QPointF norm(QPointF scenePt) const
     {
         const double w = qMax(1, image_.width());
@@ -2113,11 +2171,20 @@ private:
         return QPointF(qBound(0.0, scenePt.x() / w, 1.0), qBound(0.0, scenePt.y() / h, 1.0));
     }
 
-    void setTool(bool arrow)
+    void setTool(Tool t)
     {
-        arrowBtn_->setChecked(arrow);
-        textBtn_->setChecked(!arrow);
-        arrowTool_ = arrow;
+        tool_ = t;
+        arrowBtn_->setChecked(t == Tool::Arrow);
+        textBtn_->setChecked(t == Tool::Text);
+        view_->setCursor(t == Tool::Select ? Qt::OpenHandCursor : Qt::CrossCursor);
+        toolHint_->setText(t == Tool::Arrow ? "Drag from tail to head"
+                            : t == Tool::Text ? "Click where the label should start"
+                                              : "Move: drag a label, or an arrow's ends");
+        if (t == Tool::Select)
+            selected_ = selected_;      // keep the selection so its ends stay grabbable
+        else
+            selected_ = -1;
+        rebuild();
     }
 
     void paintSwatch()
@@ -2137,56 +2204,202 @@ private:
                            plateColor_.lightnessF() > 0.6 ? "#000000" : "#ffffff"));
     }
 
-    void pointAt(QPointF scene, bool released)
+    // ---- geometry, shared by drawing and by hit-testing -------------------
+    QFont markFont(const AnnMark &m) const
     {
-        if (arrowTool_) {
-            if (!released) {
-                arrowStart_ = scene;
-                dragging_ = true;
-                return;
+        QFont f;
+        const QString family = dlFontFamily(m.font);
+        if (!family.isEmpty())
+            f.setFamily(family);
+        f.setPixelSize(qMax(10, int(std::round(m.size * image_.width()))));
+        return f;
+    }
+
+    QRectF plateRect(const AnnMark &m) const
+    {
+        QFontMetricsF fm(markFont(m));
+        const QRectF tb = fm.boundingRect(QRectF(), Qt::AlignLeft | Qt::AlignTop, m.text);
+        const double padx = std::round(m.size * image_.width() * 0.45);
+        const double pady = std::round(m.size * image_.width() * 0.26);
+        const QPointF topLeft(m.a.x() * image_.width(), m.a.y() * image_.height());
+        return QRectF(topLeft, QSizeF(tb.width() + padx, tb.height() + pady));
+    }
+
+    QPointF sceneA(const AnnMark &m) const
+    {
+        return QPointF(m.a.x() * image_.width(), m.a.y() * image_.height());
+    }
+    QPointF sceneB(const AnnMark &m) const
+    {
+        return QPointF(m.b.x() * image_.width(), m.b.y() * image_.height());
+    }
+
+    double tol() const
+    {
+        return 10.0 / qMax(0.05, view_->transform().m11());   // ten screen pixels
+    }
+
+    // 0 = nothing, otherwise index+1 in hi; part 0 = body, 1 = tail, 2 = head
+    int hitTest(QPointF pt, int &part, int &index) const
+    {
+        const double t = tol();
+        for (int i = marks_.size() - 1; i >= 0; --i) {
+            const AnnMark &m = marks_.at(i);
+            if (m.arrow) {
+                const QPointF a = sceneA(m), b = sceneB(m);
+                if (QLineF(pt, a).length() <= t) {
+                    part = 1; index = i; return 1;
+                }
+                if (QLineF(pt, b).length() <= t) {
+                    part = 2; index = i; return 1;
+                }
+                // distance to the segment
+                const QPointF ab = b - a;
+                const double len2 = ab.x() * ab.x() + ab.y() * ab.y();
+                if (len2 > 1) {
+                    const double u = qBound(0.0, ((pt - a).x() * ab.x() + (pt - a).y() * ab.y()) / len2, 1.0);
+                    const QPointF proj = a + ab * u;
+                    if (QLineF(pt, proj).length() <= t) {
+                        part = 0; index = i; return 1;
+                    }
+                }
+            } else {
+                if (plateRect(m).adjusted(-2, -2, 2, 2).contains(pt)) {
+                    part = 0; index = i; return 1;
+                }
             }
-            if (!dragging_)
-                return;
-            dragging_ = false;
-            if ((scene - arrowStart_).manhattanLength() > image_.width() * 0.01)
-                addArrow(arrowStart_, scene);
+        }
+        part = 0; index = -1;
+        return 0;
+    }
+
+    void onHover(QPointF pt)
+    {
+        if (tool_ != Tool::Select) {
+            view_->viewport()->setCursor(Qt::CrossCursor);
             return;
         }
-        // Text: the click names the spot, then the words are typed once.
+        int part = 0, idx = -1;
+        const bool hit = hitTest(pt, part, idx) != 0;
+        view_->viewport()->setCursor(hit ? (part == 0 ? Qt::SizeAllCursor : Qt::CrossCursor)
+                                         : Qt::OpenHandCursor);
+    }
+
+    void onMouse(QPointF pt, int kind)
+    {
+        if (kind == 0) {                                    // press
+            view_->setFocus();          // so Delete reaches the mark
+            if (tool_ == Tool::Arrow) {
+                arrowStart_ = pt;
+                drawing_ = true;
+                return;
+            }
+            if (tool_ == Tool::Text) {
+                askText(pt);
+                return;
+            }
+            int part = 0, idx = -1;
+            if (!hitTest(pt, part, idx)) {
+                selected_ = -1;
+                rebuild();
+                return;
+            }
+            selected_ = idx;
+            dragPart_ = part;
+            dragOffset_ = pt;
+            dragging_ = true;
+            rebuild();
+            return;
+        }
+        if (kind == 1) {                                    // move
+            if (tool_ == Tool::Arrow && drawing_) {
+                previewTo_ = pt;
+                rebuild();
+                return;
+            }
+            if (!dragging_ || selected_ < 0)
+                return;
+            AnnMark &m = marks_[selected_];
+            const QPointF delta = pt - dragOffset_;
+            dragOffset_ = pt;
+            const double W = image_.width(), H = image_.height();
+            if (m.arrow) {
+                if (dragPart_ == 1)
+                    m.a = norm(sceneA(m) + delta);
+                else if (dragPart_ == 2)
+                    m.b = norm(sceneB(m) + delta);
+                else {                                      // whole arrow
+                    m.a = norm(sceneA(m) + delta);
+                    m.b = norm(sceneB(m) + delta);
+                }
+            } else {
+                m.a = norm(sceneA(m) + delta);
+            }
+            Q_UNUSED(W);
+            Q_UNUSED(H);
+            rebuild();
+            return;
+        }
+        // release
+        if (tool_ == Tool::Arrow && drawing_) {
+            drawing_ = false;
+            if ((pt - arrowStart_).manhattanLength() > image_.width() * 0.01) {
+                addArrow(arrowStart_, pt);
+                setTool(Tool::Select);       // the arrow just drawn is now adjustable
+            } else {
+                rebuild();
+            }
+            previewTo_ = QPointF();
+            return;
+        }
+        dragging_ = false;
+        dragPart_ = 0;
+    }
+
+    void askText(QPointF at)
+    {
         bool ok = false;
         const QString text = QInputDialog::getText(this, "Label", "Text on the slide:",
                                                    QLineEdit::Normal, lastText_, &ok);
         if (ok && !text.trimmed().isEmpty()) {
             lastText_ = text;
-            addLabel(text, scene);
+            addLabel(text, at);
+            setTool(Tool::Select);           // placed; now it can be dragged into place
         }
     }
 
-    double scaleOf() const { return qMax(1, image_.width()); }
+    void removeSelected()
+    {
+        if (selected_ < 0 || selected_ >= marks_.size())
+            return;
+        marks_.removeAt(selected_);
+        selected_ = -1;
+        rebuild();
+    }
 
     void rebuild()
     {
-        // Clear everything but the picture, then draw the marks in order.
-        const QList<QGraphicsItem *> items = scene_->items();
-        for (QGraphicsItem *it : items)
+        for (QGraphicsItem *it : scene_->items())
             if (it->type() == QGraphicsLineItem::Type || it->type() == QGraphicsPolygonItem::Type
                 || it->type() == QGraphicsSimpleTextItem::Type
-                || it->type() == QGraphicsRectItem::Type)
+                || it->type() == QGraphicsRectItem::Type
+                || it->type() == QGraphicsEllipseItem::Type)
                 delete it;
         const double W = image_.width();
-        const double H = image_.height();
-        for (const AnnMark &m : marks_) {
+        for (int i = 0; i < marks_.size(); ++i) {
+            const AnnMark &m = marks_.at(i);
             if (m.arrow) {
-                const QPointF a(m.a.x() * W, m.a.y() * H);
-                const QPointF b(m.b.x() * W, m.b.y() * H);
+                const QPointF a = sceneA(m);
+                QPointF b = sceneB(m);
+                if (drawing_ && i == marks_.size() - 1 && tool_ == Tool::Arrow)
+                    b = previewTo_;
                 const double width = qMax(2.0, 0.0045 * W);
                 const double head = qMax(9.0, 0.017 * W);
                 const double ang = std::atan2(b.y() - a.y(), b.x() - a.x());
                 const QPointF shaftEnd(b.x() - head * 0.8 * std::cos(ang),
                                        b.y() - head * 0.8 * std::sin(ang));
-                auto *line = scene_->addLine(QLineF(a, shaftEnd), QPen(QColor(m.color), width,
-                                                                      Qt::SolidLine,
-                                                                      Qt::RoundCap));
+                auto *line = scene_->addLine(QLineF(a, shaftEnd),
+                                             QPen(QColor(m.color), width, Qt::SolidLine, Qt::RoundCap));
                 line->setZValue(10);
                 QPolygonF headPoly;
                 headPoly << b
@@ -2196,29 +2409,40 @@ private:
                                     b.y() - head * std::sin(ang + 0.42));
                 auto *poly = scene_->addPolygon(headPoly, QPen(Qt::NoPen), QBrush(QColor(m.color)));
                 poly->setZValue(10);
+                if (i == selected_) {
+                    // the two ends are the handles: drag either to correct the pointer
+                    const double r = qMax(5.0, 8.0 / qMax(0.05, view_->transform().m11()));
+                    for (const QPointF &p : {a, b}) {
+                        auto *h = scene_->addEllipse(QRectF(p.x() - r, p.y() - r, r * 2, r * 2),
+                                                     QPen(QColor(m.color), 2), QBrush(Qt::white));
+                        h->setZValue(13);
+                    }
+                }
                 continue;
             }
-            QFont f;
-            const QString family = dlFontFamily(m.font);
-            if (!family.isEmpty())
-                f.setFamily(family);
-            f.setPixelSize(qMax(10, int(std::round(m.size * W))));
-            auto *textItem = scene_->addSimpleText(m.text, f);
-            textItem->setBrush(QColor(m.color));
-            textItem->setZValue(12);
-            const QRectF tb = textItem->boundingRect();
+            const QRectF plate = plateRect(m);
+            if (!m.bg.isEmpty()) {
+                auto *rect = scene_->addRect(plate, QPen(Qt::NoPen), QBrush(QColor(m.bg)));
+                rect->setOpacity(qBound(0.0, m.alpha, 1.0));
+                rect->setZValue(11);
+            }
+            QFontMetricsF fm(markFont(m));
             const double padx = std::round(m.size * W * 0.45);
             const double pady = std::round(m.size * W * 0.26);
-            const QPointF topLeft(m.a.x() * W, m.a.y() * H);
-            if (!m.bg.isEmpty()) {
-                auto *plate = scene_->addRect(
-                    QRectF(topLeft, QSizeF(tb.width() + padx, tb.height() + pady)),
-                    QPen(Qt::NoPen),
-                    QBrush(QColor(m.bg)));
-                plate->setOpacity(qBound(0.0, m.alpha, 1.0));
-                plate->setZValue(11);
+            auto *textItem = scene_->addSimpleText(m.text, markFont(m));
+            textItem->setBrush(QColor(m.color));
+            textItem->setPos(plate.topLeft() + QPointF(padx / 2, pady / 2));
+            textItem->setZValue(12);
+            if (i == selected_) {
+                auto *outline = scene_->addRect(plate, QPen(QColor(m.color), 1, Qt::DashLine));
+                outline->setZValue(13);
             }
-            textItem->setPos(topLeft + QPointF(padx / 2, pady / 2));
+            Q_UNUSED(fm);
+        }
+        if (drawing_ && tool_ == Tool::Arrow && !previewTo_.isNull()) {
+            auto *ghost = scene_->addLine(QLineF(arrowStart_, previewTo_),
+                                          QPen(QColor(textColor_), 2, Qt::DashLine));
+            ghost->setZValue(14);
         }
         update();
     }
@@ -2229,13 +2453,19 @@ private:
     AnnView *view_ = nullptr;
     QPushButton *arrowBtn_ = nullptr, *textBtn_ = nullptr;
     QComboBox *fontCombo_ = nullptr;
+    QLabel *toolHint_ = nullptr;
     QPushButton *textColorBtn_ = nullptr, *plateBtn_ = nullptr;
     QCheckBox *plateNone_ = nullptr;
     QPushButton *undoBtn_ = nullptr, *doneBtn_ = nullptr, *cancelBtn_ = nullptr;
     QList<AnnMark> marks_;
-    bool arrowTool_ = false;
+    Tool tool_ = Tool::Select;
+    int selected_ = -1;
     bool dragging_ = false;
+    bool drawing_ = false;
+    int dragPart_ = 0;
+    QPointF dragOffset_;
     QPointF arrowStart_;
+    QPointF previewTo_;
     QString font_ = "hand";
     QColor textColor_{"#ff3b30"};
     QColor plateColor_{"#1b1b1f"};
@@ -2276,6 +2506,14 @@ private:
         }
         root.insert("arrows", arrows);
         root.insert("labels", labels);
+        // keep the sentence written earlier for this slide: the panel owns that field
+        QFile old(path);
+        if (old.open(QIODevice::ReadOnly)) {
+            const QJsonObject prev = QJsonDocument::fromJson(old.readAll()).object();
+            if (prev.contains("sentence"))
+                root.insert("sentence", prev.value("sentence"));
+            old.close();
+        }
         QSaveFile fh(path);
         if (!fh.open(QIODevice::WriteOnly))
             return false;

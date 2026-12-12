@@ -694,11 +694,28 @@ means "no marks".
 
 **The editor.** `Annotate…` on the slide row opens a window over the whole slide, as the crop
 window already did — a modal, screen-sized `QGraphicsView` with the picture fitted and the
-wheel zooming. Two primitives only: an **arrow** (drag from the label to the thing) and a
-**label** (click the spot, then type). Both take the current ink colour; labels also take a
-plate colour or `no plate`, and one of three faces. `Undo` removes the last mark, `Done`
-writes the sidecar, `Cancel` and `Esc` leave the file untouched. Marks are re-loaded from the
-sidecar when the window opens, so a slide can be annotated again later.
+wheel zooming. Three states, and the toolbar shows which one is live in words:
+
+| State | How you get there | What a drag does |
+|---|---|---|
+| **Move** (default) | the state after every placed mark, or by clicking an armed button | moves a label, or moves an arrow's tail or head |
+| **Arrow** | `↗ Arrow` | drag tail to head, release, and the tool returns to Move |
+| **Text** | `T Text` | click the spot, type, and the tool returns to Move |
+
+Only two primitives exist: an **arrow** (shaft plus head) and a **label** (text, ink colour,
+plate colour or `no plate`, one of three faces). Both take the current ink colour.
+
+**Adjusting is a drag, not a redraw.** In Move, a click within ten screen pixels of an arrow's
+endpoint grabs that end; a click on its shaft grabs the whole arrow; a click on a label's plate
+grabs the label. The selected arrow shows a white handle at each end, the selected label a
+dashed outline, and `Delete` removes whichever is selected. Coordinates are rewritten from the
+drag and normalised on release, so what is saved is what is seen.
+
+**Nothing stays armed.** After a mark is placed the tool returns to Move, and clicking an armed
+button disarms it. The first version left the arrow tool live, so the next click on the picture
+started a second arrow nobody asked for — reported as "the arrow is very sticky". `Undo` removes
+the last mark; `Done` writes the sidecar; `Cancel` and `Esc` leave the file untouched. Marks are
+re-loaded when the window opens, so a slide can be corrected later.
 
 The colour used by arrows is the same ink the text uses — one swatch, one meaning. Defaults
 are red ink and a near-black plate, which stay readable on white slides and on busy ones.

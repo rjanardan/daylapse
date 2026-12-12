@@ -129,13 +129,17 @@ In the annotate window:
 
 | Control | What it does |
 |---|---|
-| **↗ Arrow** | drag from where the label will sit to the thing it points at |
+| **↗ Arrow** | drag from tail to head; click again to put the tool away |
 | **T** | click the spot, then type the label |
 | **Hand / Script / Sans** | handwriting, a second hand, or the plain UI face |
 | **Text** | colour of the ink — used by arrows too |
 | **Plate** / **no plate** | a filled plate behind the writing, or write straight on the slide |
 | **↶ Undo** | remove the last mark |
 | **Done** / **Cancel** | save, or leave the file untouched (`Esc` cancels) |
+
+After a mark is placed the window returns to **Move** — the hint line in the toolbar says so.
+In Move, drag a label to reposition it, drag an arrow's white end-handle to aim it again, or
+drag its shaft to shift the whole arrow. Click a mark to select it, then `Delete` to remove it.
 
 Marks are stored as data in `<notes dir>/annotations/<frame>.json`, so nothing is drawn on
 the archive frame, a mark can be undone, and the note is rendered fresh from the original. One
