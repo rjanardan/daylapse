@@ -127,8 +127,7 @@ The destination is shown before anything is written, and the file lands next to 
 ## Menus
 
 There is no button bar: capture, the panes, tasks and the settings all live in these menus, and
-the only chrome above the panes is a single row — the folder, the date you are looking at, and the
-find box. The status bar carries a coloured dot and a word (capturing, paused, stopped) that you
+the only chrome above the panes is a single row — **the date you are looking at and the find box**. The status bar carries a coloured dot and a word (capturing, paused, stopped) that you
 cannot click by accident: pause is `Ctrl+P` or **Capture → Pause**.
 
 The pane shows one action for the mode it is in, so choosing a document is a menu act:

@@ -3731,8 +3731,11 @@ public:
         captureMenu->addAction("Stop", this, [this] { stop(); });
 
         QMenu *viewMenu = menus->addMenu("&View");
-        viewMenu->addAction("Frames", this, [this] { setPane(Pane::Frames); });
-        viewMenu->addAction("Collages", this, [this] { setPane(Pane::Collages); });
+        menuFramesAct_ = viewMenu->addAction("Frames", this, [this] { setPane(Pane::Frames); });
+        menuFramesAct_->setCheckable(true);
+        menuCollagesAct_ = viewMenu->addAction("Collages", this,
+                                              [this] { setPane(Pane::Collages); });
+        menuCollagesAct_->setCheckable(true);
         viewMenu->addAction("Tasks", this, [this] { showTasks(); });
         viewMenu->addSeparator();
         viewMenu->addAction("Zoom fit", this, [this] { openZoom("fit"); });
@@ -3751,121 +3754,13 @@ public:
         // The button bar is gone: capture, panes, tasks, interval and width all have
         // menu entries and Settings. The date selector is the one control that has to
         // stay visible, so it moves down into the find row.
-        auto *topBar = new QWidget(this);
-        auto *controlRow = new QHBoxLayout(topBar);
-        controlRow->setContentsMargins(0, 0, 0, 0);
-        controlRow->setSpacing(6);
-
-        startBtn_ = new QPushButton(QIcon::fromTheme("media-playback-start"), "Start", this);
-        startBtn_->setToolTip("Start the capture service (Ctrl+Return)");
-        pauseBtn_ = new QPushButton(QIcon::fromTheme("media-playback-pause"), "Pause", this);
-        pauseBtn_->setToolTip("Pause capture, keeping the service (Ctrl+P)");
-        stopBtn_ = new QPushButton(QIcon::fromTheme("media-playback-stop"), "Stop", this);
-        stopBtn_->setToolTip("Stop the capture service");
-        for (QPushButton *b : {startBtn_, pauseBtn_, stopBtn_}) {
-            b->setFixedHeight(24);
-            controlRow->addWidget(b, 0);
-        }
-
-        stateLabel_ = new QLabel(this);
-        QFont f = stateLabel_->font();
-        f.setBold(true);
-        stateLabel_->setFont(f);
-        controlRow->addSpacing(4);
-        controlRow->addWidget(stateLabel_, 0);
-
-        detailLabel_ = new QLabel(this);
-        {
-            QPalette pal = detailLabel_->palette();
-            QColor c = pal.color(QPalette::WindowText);
-            c.setAlphaF(0.72);
-            pal.setColor(QPalette::WindowText, c);
-            detailLabel_->setPalette(pal);
-            // Long text elides rather than pushing the buttons off the row.
-            detailLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            detailLabel_->setMinimumWidth(150);
-        }
-        controlRow->addWidget(detailLabel_, 1);
-
-        tasksBtn_ = new QPushButton(QIcon::fromTheme("view-task"), "Tasks", this);
-        tasksBtn_->setToolTip("Open tasks; any \"- [ ] text\" line in a note becomes one");
-        tasksBtn_->setFixedHeight(24);
-        controlRow->addWidget(tasksBtn_, 0);
-
-        framesBtn_ = new QPushButton("Frames", this);
-        framesBtn_->setCheckable(true);
-        framesBtn_->setChecked(true);
-        framesBtn_->setFixedHeight(24);
-        framesBtn_->setToolTip("Minute-by-minute frames of the selected day (the default)");
-        controlRow->addWidget(framesBtn_, 0);
-
-        collageBtn_ = new QPushButton(QIcon::fromTheme("image-x-generic"), "Collage", this);
-        collageBtn_->setCheckable(true);
-        collageBtn_->setFixedHeight(24);
-        collageBtn_->setToolTip("Daily collages with your summary of each day");
-        controlRow->addWidget(collageBtn_, 0);
-
+        // dayCombo_ is created here and placed in the find row, below.
         dayCombo_ = new QComboBox(this);
         dayCombo_->setToolTip("Day to view");
         dayCombo_->setMinimumContentsLength(10);
         // The date sat hard against the combo's frame. A stylesheet on the combo
         // either loses the style's chevron or draws a second frame inside the first,
         // so the inset is made in the text itself, below: the native control keeps
-        // its frame and its arrow.
-
-
-        intervalSpin_ = new QSpinBox(this);
-        intervalSpin_->setRange(5, 3600);
-        intervalSpin_->setSuffix(QString());
-        // Same inset the combos get from two leading spaces: a spin box does not honour
-        // padding-left under Breeze either, but it parses around a prefix.
-        intervalSpin_->setPrefix(QStringLiteral("  "));
-        // Breeze draws this spin box with no visible frame, so beside two framed combos it
-        // reads as a label. A stylesheet on the control itself draws a seam through the
-        // arrow buttons, so the frame is a plain wrapper: the spin stays native inside it.
-        auto *spinFrame = new QFrame(this);
-        spinFrame->setObjectName("spinFrame");
-        spinFrame->setStyleSheet(
-            "#spinFrame {"
-            "  border: 1px solid palette(mid);"
-            "  border-radius: 4px;"
-            "  background: palette(base);"
-            "}");
-        auto *spinLay = new QHBoxLayout(spinFrame);
-        spinLay->setContentsMargins(2, 0, 0, 0);
-        spinLay->setSpacing(0);
-        spinLay->addWidget(intervalSpin_);
-        intervalSpin_->setToolTip("Seconds between screenshots");
-        intervalSpin_->setValue(configInt("interval", 60));
-        intervalSpin_->setFixedWidth(68);
-        intervalSpin_->setFixedHeight(24);
-        // A clock glyph instead of the word "Interval": the row needs every pixel it
-        // can get, and the tooltip carries the meaning.
-        auto *intervalIcon = new QLabel(this);
-        intervalIcon->setPixmap(QIcon::fromTheme("clock").pixmap(16));
-        intervalIcon->setToolTip("Seconds between screenshots");
-        controlRow->addWidget(intervalIcon, 0, Qt::AlignVCenter);
-        controlRow->addWidget(spinFrame, 0, Qt::AlignVCenter);
-
-        // Capture width, as three profiles rather than a pixel box: the choice is about
-        // what the frames are for, and every preset is a measured size.
-        widthCombo_ = new QComboBox(this);
-        static const QPair<const char *, int> kProfiles[] = {
-            {"  1280px", 1280}, {"  1600px", 1600}, {"  1920px", 1920}, {"  Screen", 0}};
-        for (const auto &prof : kProfiles)
-            addComboItem(widthCombo_, prof.first, prof.second);
-        const int stored = configInt("width", 1600);
-        const int storedIndex = widthCombo_->findData(stored);
-        widthCombo_->setCurrentIndex(storedIndex >= 0 ? storedIndex : 1);   // else Recall
-        widthCombo_->setFixedHeight(24);
-        widthCombo_->setFixedWidth(88);
-        widthCombo_->setToolTip("Width of each captured frame — 1280 for cue-size frames, "
-                                "1600 for readable interface text (241 kB → 148 kB measured), "
-                                "1920 when a diagram has small labels, Screen for the display's "
-                                "own size. Changing it restarts capture.");
-        controlRow->addWidget(widthCombo_, 0, Qt::AlignVCenter);
-        outer->addWidget(topBar);
-        topBar->setVisible(false);          // kept alive: they still own their settings
 
         // ---- find row ------------------------------------------------------------
         // The path is gone: the folder icon stands in for it and carries the path in
@@ -3880,14 +3775,6 @@ public:
         auto *leftLay = new QHBoxLayout(searchLeft_);
         leftLay->setContentsMargins(0, 0, 10, 0);
         leftLay->setSpacing(6);
-        auto *framesCap = new QLabel("Folder", this);
-        leftLay->addWidget(framesCap, 0, Qt::AlignVCenter);
-        folderBtn_ = new QPushButton(QIcon::fromTheme("folder-open"), QString(), this);
-        folderBtn_->setToolTip("Open " + mediaRoot() + " (frames, collages, notes)");
-        folderBtn_->setFlat(true);
-        folderBtn_->setFixedWidth(26);
-        folderBtn_->setFixedHeight(24);
-        leftLay->addWidget(folderBtn_, 0, Qt::AlignVCenter);
         leftLay->addWidget(dayCombo_, 0, Qt::AlignVCenter);   // the day you are looking at
         leftLay->addStretch(1);
         searchRow->addWidget(searchLeft_, 0);
@@ -4548,7 +4435,7 @@ public:
                     // Drives the width combo the way a pick does: setCurrentIndex emits
                     // the signal a user's choice emits.
                     else if (cmd.startsWith("width-index\t"))
-                        widthCombo_->setCurrentIndex(cmd.mid(12).toInt());
+                        statusBar()->showMessage("width now lives in Settings", 4000);
                     else if (cmd == "film-state") {
                         if (qEnvironmentVariableIsSet("DAYLAPSE_GUI_DEBUG"))
                             for (int i = 0; i < film_->paths().size(); ++i)
@@ -4606,9 +4493,6 @@ public:
         });
 
         // ---- wiring ------------------------------------------------------------
-        connect(startBtn_, &QPushButton::clicked, this, [this] { resumeOrStart(); });
-        connect(pauseBtn_, &QPushButton::clicked, this, [this] { pause(); });
-        connect(stopBtn_, &QPushButton::clicked, this, [this] { stop(); });
         connect(actStart_, &QAction::triggered, this, [this] { resumeOrStart(); });
         connect(actPause_, &QAction::triggered, this, [this] { pause(); });
         connect(actStop_, &QAction::triggered, this, [this] { stop(); });
@@ -4622,8 +4506,6 @@ public:
             }
         });
         connect(actTasks_, &QAction::triggered, this, [this] { showTasks(); });
-        connect(tasksBtn_, &QPushButton::clicked, this, [this] { showTasks(); });
-        connect(collageBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Collages); });
         connect(framesList_, &QWidget::customContextMenuRequested, this, [this](const QPoint &p) {
             if (pane_ != Pane::Collages)
                 return;
@@ -4677,8 +4559,6 @@ public:
             updateEditRow();
         });
         connect(editDeleteBtn_, &QPushButton::clicked, this, [this] { deleteSelectedFrames(); });
-        connect(framesBtn_, &QPushButton::clicked, this, [this] { setPane(Pane::Frames); });
-        connect(folderBtn_, &QPushButton::clicked, this, [this] { openPath(mediaRoot()); });
         connect(actShow_, &QAction::triggered, this, [this] { showWindow(); });
         connect(actQuit_, &QAction::triggered, this, [this] { qApp->quit(); });
         new QShortcut(QKeySequence("Ctrl+Return"), this, [this] { resumeOrStart(); });
@@ -4744,32 +4624,6 @@ public:
                 [this](QListWidgetItem *it) { startLabelEdit(it); });
         preview_->onOpen = [this] { openPath(preview_->path()); };
 
-        connect(intervalSpin_, &QSpinBox::valueChanged, this, [this](int v) {
-            run(QString("daylapse config set interval %1").arg(v));
-            if (state_ == State::Running || state_ == State::Paused) {
-                run("systemctl --user restart " + kService);
-                run("sleep 0.4");   // let it come back before the next poll
-            }
-            statusBar()->showMessage(QString("interval set to %1 s").arg(v), 4000);
-            refresh();
-        });
-
-        connect(widthCombo_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this](int i) {
-                    const int w = widthCombo_->itemData(i).toInt();
-                    setConfigValue("width", QString::number(w));
-                    if (state_ == State::Running || state_ == State::Paused) {
-                        run("systemctl --user restart " + kService);
-                        run("sleep 0.4");
-                    }
-                    statusBar()->showMessage(
-                        w > 0 ? QString("frames will be captured %1 px wide").arg(w)
-                              : QString("frames will be captured at the screen's own size"),
-                        5000);
-                    refresh();
-                });
-
-
         // ---- status bar segments: the day's rhythm, one click each --------
         statusCapture_ = new QLabel(this);          // an indicator: a stray click must do nothing
         statusDay_ = new QPushButton(this);
@@ -4794,6 +4648,7 @@ public:
             viewDay_ = todayString();
             refreshDays();
             refreshFrames(true);
+            refresh();
         });
         connect(statusSel_, &QPushButton::clicked, this, [this] { clearSet(); });
 
@@ -5348,29 +5203,6 @@ private:
         case State::Paused:  stateText = "Paused";    colour = "#f6ac28"; break;
         default:             stateText = "Stopped";   colour = QString();  break;
         }
-        // A missing unit belongs with the state word, not as a third token that the
-        // one-line detail has to elide.
-        stateLabel_->setText(s.serviceKnown ? stateText : stateText + QString::fromUtf8(" · no unit"));
-        stateLabel_->setStyleSheet(colour.isEmpty() ? "" : "color: " + colour + ";");
-
-        // One line has to hold transport, state and the controls, so the detail is
-        // written as short tokens; the long form lives in the tooltip.
-        QStringList bits;
-        bits << QString("%1 s").arg(intervalSpin_->value());
-        if (!s.newestAgo.isEmpty()) bits << s.newestAgo;
-        // The grabber and the unit state are configuration, not a live reading: the
-        // tooltip carries them so the one line stays legible at this width.
-        detailLabel_->setText(bits.join("  ·  "));
-        detailLabel_->setToolTip(QString("%1 s interval\nnewest frame: %2\ngrabber: %3%4")
-                                     .arg(intervalSpin_->value())
-                                     .arg(s.newestAgo.isEmpty() ? "none yet" : s.newestAgo)
-                                     .arg(configValue("grabber", "auto"))
-                                     .arg(s.serviceKnown ? QString() : "\nsystemd unit not found"));
-
-        startBtn_->setEnabled(s.state != State::Running);
-        startBtn_->setText(s.state == State::Paused ? "Resume" : "Start");
-        pauseBtn_->setEnabled(s.state == State::Running);
-        stopBtn_->setEnabled(s.state != State::Stopped);
         actStart_->setEnabled(s.state != State::Running);
         actStart_->setText(s.state == State::Paused ? "Resume capture" : "Start capture");
         actPause_->setEnabled(s.state == State::Running);
@@ -5390,7 +5222,7 @@ private:
                 QString("%1 · one frame every %2 s\nClick to %3")
                     .arg(s.state == State::Running ? "capturing"
                          : s.state == State::Paused ? "paused" : "stopped")
-                    .arg(intervalSpin_->value())
+                    .arg(configInt("interval", 60))
                     .arg(s.state == State::Running ? "pause" : "start or resume"));
             const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
             // the pane's own count, so the segment describes what is on screen
@@ -5408,7 +5240,7 @@ private:
         const QString word = s.state == State::Running ? "capturing"
                              : s.state == State::Paused ? "paused" : "stopped";
         tray_->setToolTip(QString("daylapse — %1 · %2 s · %3 frames today")
-                              .arg(word).arg(intervalSpin_->value()).arg(s.framesToday));
+                              .arg(word).arg(configInt("interval", 60)).arg(s.framesToday));
         actShow_->setText(isVisible() ? "Hide window" : "Show window");
 
         if (pane_ == Pane::Collages) {
@@ -5449,7 +5281,6 @@ private:
                  f.value("short").toString()});
         }
         metaDay_ = day;
-        tasksBtn_->setText(openTasks_ > 0 ? QString("Tasks (%1)").arg(openTasks_) : QString("Tasks"));
     }
 
     void applyFilter()
@@ -5477,8 +5308,8 @@ private:
             searchHint_->clear();
             searchEdit_->clear();
         }
-        framesBtn_->setChecked(p == Pane::Frames);
-        collageBtn_->setChecked(p == Pane::Collages);
+        menuFramesAct_->setChecked(p == Pane::Frames);
+        menuCollagesAct_->setChecked(p == Pane::Collages);
         filterAll_->setVisible(p == Pane::Frames);
         filterNotes_->setVisible(p == Pane::Frames);
         // The day selector stays put in both panes: hiding it slid every button in
@@ -6482,10 +6313,23 @@ private:
         }
         // The two hot controls carry their own restart logic; setting them here keeps the
         // row and the dialog from disagreeing.
-        if (interval->value() != intervalSpin_->value())
-            intervalSpin_->setValue(interval->value());
-        if (width->currentData().toInt() != widthCombo_->currentData().toInt())
-            widthCombo_->setCurrentIndex(widthCombo_->findData(width->currentData().toInt()));
+        // These two change what the capture unit does, so they are written and the unit
+        // restarted here: there is no control on the window to delegate to any more.
+        const int wantInterval = interval->value();
+        const int wantWidth = width->currentData().toInt();
+        bool restart = false;
+        if (wantInterval != configInt("interval", 60)) {
+            setConfigValue("interval", QString::number(wantInterval));
+            restart = true;
+        }
+        if (wantWidth != configInt("width", 1600)) {
+            setConfigValue("width", QString::number(wantWidth));
+            restart = true;
+        }
+        if (restart && (state_ == State::Running || state_ == State::Paused)) {
+            run("systemctl --user restart " + kService);
+            run("sleep 0.4");
+        }
         refresh();
         statusBar()->showMessage("settings saved", 4000);
     }
@@ -7325,14 +7169,11 @@ private:
     }
 
     QLabel *stateLabel_ = nullptr;
-    QLabel *detailLabel_ = nullptr;
+    QAction *menuFramesAct_ = nullptr;
+    QAction *menuCollagesAct_ = nullptr;
     QLabel *framesTitle_ = nullptr;
     QLabel *timelineTitle_ = nullptr;
     QLabel *hoverLabel_ = nullptr;
-    QSpinBox *intervalSpin_ = nullptr;
-    QPushButton *startBtn_ = nullptr;
-    QPushButton *pauseBtn_ = nullptr;
-    QPushButton *stopBtn_ = nullptr;
     QListWidget *framesList_ = nullptr;
     QComboBox *dayCombo_ = nullptr;
     QLineEdit *searchEdit_ = nullptr;
@@ -7353,10 +7194,6 @@ private:
     int slotId_ = -1;
     QPushButton *filterAll_ = nullptr;
     QPushButton *filterNotes_ = nullptr;
-    QPushButton *tasksBtn_ = nullptr;
-    QPushButton *collageBtn_ = nullptr;
-    QPushButton *framesBtn_ = nullptr;
-    QPushButton *folderBtn_ = nullptr;
     FilmStrip *film_ = nullptr;
     QWidget *noteRow_ = nullptr;
     QLineEdit *noteTitle_ = nullptr;
@@ -7421,7 +7258,6 @@ private:
     QPushButton *playBtn_ = nullptr;
     QPushButton *nextBtn_ = nullptr;
     QComboBox *speedCombo_ = nullptr;
-    QComboBox *widthCombo_ = nullptr;
     QPushButton *revBtn_ = nullptr;
     int playDir_ = 1;
     Ribbon *ribbon_ = nullptr;

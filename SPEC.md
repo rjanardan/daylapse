@@ -650,27 +650,32 @@ Measured on the annotate window: the frame's inner edge sits at x=508 and the fi
 "Hand" at x=516, eight pixels of air. Before the rule was applied in one place, that window's
 font list was written with `padding-left: 8px` in a stylesheet and had none.
 
-### 8.2 Row 1 is gone
+### 8.2 One row of chrome
 
-The button bar — start/pause/stop, the pane switches and the folder button, the interval and the
-width — is retired. Each control has a home that matches how often it is used:
+The button bar is deleted outright — not hidden. Every control on it has a home:
 
-| Was on row 1 | Now |
+| Was on the bar | Now |
 |---|---|
 | Start / Pause / Stop | **Capture** menu (`Ctrl+Return`, `Ctrl+P`) |
-| Frames / Collages | **View** menu |
+| Frames / Collages | **View** menu, as checkable actions that show the live pane |
 | Tasks (n) | **View → Tasks** |
-| Interval, capture width | **Edit → Settings…** (and the status bar states the width) |
-| Red dot + "Capturing" | the status bar indicator |
+| Interval, capture width | **Edit → Settings…**, which now writes both keys itself and restarts the capture unit |
+| Red dot + "Capturing" | the status-bar indicator |
+| Folder icon | **File → Open archive folder** |
 
-One control had to stay visible, because looking at a day is navigation rather than an action:
-**the date selector moved into the find row**, beside the folder icon. That row is now the whole
-chrome above the panes — `Folder ▾ · 2026-12-11 · [find] [Search]`.
+The chrome above the panes is a single row: **the date selector and the find field**.
 
-The widgets still exist (hidden) because two of them own their settings writes: the interval spin
-box and the width combo are the code that writes `interval`/`width` and restarts the capture unit,
-and Settings drives them rather than duplicating that logic. Removing them belongs in the
-workspace pass.
+```
+File  Edit  Create  Capture  View  Help
+[2026-12-11 ▾]      [when did I…  course, document, site (Ctrl+F)]   [Search]
+```
+
+The date stays because looking at a day is navigation, not an action. The folder icon and its
+"Folder" caption are gone: a label with nothing to label.
+
+**Settings owns the two capture keys.** With the spin box and the width combo deleted, the dialog
+writes `interval` and `width` itself and restarts `daylapse.service` when either changed — one
+writer instead of two, which is what the hidden-widget arrangement was trying to imitate.
 
 ### 8.3 Row 2 (find)
 
