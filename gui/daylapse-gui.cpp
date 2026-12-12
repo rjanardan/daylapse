@@ -4568,18 +4568,20 @@ public:
         // ---- status bar segments: the day's rhythm, one click each --------
         statusCapture_ = new QPushButton(this);
         statusDay_ = new QPushButton(this);
-        statusWidth_ = new QPushButton(this);
+        statusWidth_ = new QLabel(this);           // read-only: a stray click must not reconfigure capture
         statusSel_ = new QPushButton(this);
-        for (QPushButton *b : {statusCapture_, statusDay_, statusWidth_, statusSel_}) {
+        for (QPushButton *b : {statusCapture_, statusDay_, statusSel_}) {
             b->setFlat(true);
             b->setCursor(Qt::PointingHandCursor);
             b->setStyleSheet("QPushButton { border: none; padding: 0 8px; color: palette(text); }"
                              "QPushButton:hover { background: palette(midlight); border-radius: 4px; }");
             statusBar()->addPermanentWidget(b, 0);
         }
+        statusWidth_->setStyleSheet("QLabel { padding: 0 8px; color: palette(mid); }");
+        statusBar()->addPermanentWidget(statusWidth_, 0);
         statusCapture_->setToolTip("Click to pause; click again to resume");
         statusDay_->setToolTip("Jump back to today");
-        statusWidth_->setToolTip("Cycle capture width: 1600 → 1920 → 1280");
+        statusWidth_->setToolTip("Capture width — change it in Settings (Ctrl+,)");
         statusSel_->setToolTip("Click to clear the selection");
         connect(statusCapture_, &QPushButton::clicked, this, [this] {
             if (state_ == State::Running)
@@ -4591,13 +4593,6 @@ public:
             viewDay_ = todayString();
             refreshDays();
             refreshFrames(true);
-        });
-        connect(statusWidth_, &QPushButton::clicked, this, [this] {
-            const int now = configInt("width", 1600);
-            const int next = now == 1600 ? 1920 : now == 1920 ? 1280 : 1600;
-            const int idx = widthCombo_->findData(next);
-            if (idx >= 0)
-                widthCombo_->setCurrentIndex(idx);      // writes the key and restarts
         });
         connect(statusSel_, &QPushButton::clicked, this, [this] { clearSet(); });
 
@@ -5180,15 +5175,22 @@ private:
         actStop_->setEnabled(s.state != State::Stopped);
 
         if (statusCapture_) {
+            // The interval is a setting, not a control: showing "60 s" here made the
+            // state word look like it could be changed, and a stray click misreads as one.
             statusCapture_->setText(s.state == State::Running
-                                        ? QString::fromUtf8("● capturing %1 s")
-                                              .arg(intervalSpin_->value())
+                                        ? QString::fromUtf8("● capturing")
                                     : s.state == State::Paused ? QString::fromUtf8("‖ paused")
                                                                : QString::fromUtf8("■ stopped"));
-            statusCapture_->setToolTip(s.state == State::Running ? "Click to pause"
-                                                                : "Click to start or resume");
+            statusCapture_->setToolTip(
+                QString("%1 · one frame every %2 s\nClick to %3")
+                    .arg(s.state == State::Running ? "capturing"
+                         : s.state == State::Paused ? "paused" : "stopped")
+                    .arg(intervalSpin_->value())
+                    .arg(s.state == State::Running ? "pause" : "start or resume"));
             const QString day = viewDay_.isEmpty() ? todayString() : viewDay_;
-            statusDay_->setText(QString("%1 · %2 frames").arg(day).arg(s.framesToday));
+            // the pane's own count, so the segment describes what is on screen
+            const int shown = framesList_ ? framesList_->count() : s.framesToday;
+            statusDay_->setText(QString("%1 · %2 frames").arg(day).arg(shown));
             const int w = configInt("width", 1600);
             statusWidth_->setText(w > 0 ? QString("%1 px").arg(w) : QString("screen"));
             const int chosen = selectedPaths().size();
@@ -5634,6 +5636,17 @@ private:
         framesList_->setCurrentItem(framesList_->item(row), QItemSelectionModel::NoUpdate);
     }
 
+    // The status bar's selection segment is derived from the list, so anything that
+    // changes the selection has to refresh it rather than wait for the next poll.
+    void updateSelectionSegment()
+    {
+        if (!statusSel_)
+            return;
+        const int chosen = selectedPaths().size();
+        statusSel_->setVisible(chosen > 0);
+        statusSel_->setText(QString("%1 selected").arg(chosen));
+    }
+
     void updateEditRow()
     {
         if (!editRow_)
@@ -5907,6 +5920,7 @@ private:
                 ordered << p;
         film_->setPaths(ordered);
 
+        updateSelectionSegment();
         const bool plural = ordered.size() >= 2;
         film_->setVisible(plural);
         noteRow_->setVisible(plural);
@@ -7158,7 +7172,7 @@ private:
 
     QPushButton *statusCapture_ = nullptr;
     QPushButton *statusDay_ = nullptr;
-    QPushButton *statusWidth_ = nullptr;
+    QLabel *statusWidth_ = nullptr;
     QPushButton *statusSel_ = nullptr;
     QPushButton *clearSetBtn_ = nullptr;
     QPushButton *cropBtn_ = nullptr;

@@ -894,17 +894,24 @@ Step 2  notes: Title · opening paragraph · one sentence row per chosen slide �
 
 ### 8.4d The status bar carries the daily rhythm
 
-Four segments, each a button, each doing the thing it names:
-
 ```
-● capturing 60 s │ 2026-12-12 · 314 frames │ 1600 px │ 5 selected          [message area]
-     pause/resume      jump to today          cycles    clears the set
+● capturing │ 2026-12-11 · 131 frames │ 2 selected │ 1600 px          [message area]
+  ↑ click:      ↑ click: today           ↑ click: clear    ↑ read-only
+  pause/resume
 ```
 
-The rule behind the split: **the status bar carries what is touched many times a day, the menu
-carries what is touched once.** Pause and resume are the common act, so they sit a click away
-in the status bar; `Stop` lives only in the Capture menu, where it cannot be hit by accident.
-The selection segment appears only when something is selected, and clicking it clears the set.
+- **Clickable**: the capture word (pause/resume), the day (jump back to today), and the selection
+  count (clear the set). Pausing is one key away and reversible; today is a place to return to;
+  clearing a selection destroys nothing.
+- **Read-only**: the interval and the capture width. They are settings that change a handful of
+  times a month, and a click that silently reconfigures capture is a worse outcome than a click
+  that does nothing. They are stated for the eye, with the interval in the capture segment's
+  tooltip and the width changeable in Settings (`Ctrl+,`).
+- The day segment counts the rows the pane is showing, so it describes the screen rather than a
+  separate statistic that can disagree with it.
+- The selection segment appears only when something is selected, and is updated by the selection
+  itself rather than by the three-second poll: a segment that lags the thing it reports is a
+  small lie.
 
 ### 8.5 Preview pane
 
