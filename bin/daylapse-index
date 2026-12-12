@@ -1369,7 +1369,9 @@ def cmd_bundle(args) -> int:
     except sqlite3.Error:
         pass
 
+    rows = manifest.get("rows") or []
     blocks, times = [], []
+    links, caps = {}, {}
     for i, path in enumerate(frames, 1):
         if not os.path.exists(path):
             print(f"missing frame: {path}", file=sys.stderr)
@@ -1400,6 +1402,7 @@ def cmd_bundle(args) -> int:
             copy_frame(path, dest, args.copy_mode, args.max_width, args.quality)
         link = f"![[{dest_name}]]" if args.link_style == "wiki" \
             else f"![](attachments/{dest_name})"
+        links[path] = link
         caption = known.get(path) or ""
         caption = " ".join(caption.split())
         if len(caption) > 60:
@@ -1408,8 +1411,31 @@ def cmd_bundle(args) -> int:
         # The reader's own sentence sits directly under the picture, in prose; the
         # empty bullet stays only when nothing was written for this slide.
         mine = " ".join((sentences.get(path) or "").split())
-        blocks.append(f"## {i} · {hhmm or '?'} · {caption}\n\n{link}\n\n"
-                      + (mine + "\n" if mine else "- \n"))
+        caps[path] = f"{i} · {hhmm or '?'} · {caption}"
+        # With a layout, the page is built from rows afterwards: an image alone, or a
+        # table of two or three, with one paragraph under the row.
+        if not rows:
+            blocks.append(f"## {i} · {hhmm or '?'} · {caption}\n\n{link}\n\n"
+                          + (mine + "\n" if mine else "- \n"))
+
+    if rows:
+        blocks = []
+        for row in rows:
+            shots = [f for f in row.get("slides", []) if f in links]
+            if not shots:
+                continue
+            text = " ".join((row.get("text") or "").split())
+            if len(shots) == 1:
+                head = caps.get(shots[0], "slide")
+                blocks.append(f"## {head}\n\n{links[shots[0]]}\n")
+            else:
+                # a markdown table is how Obsidian puts images side by side
+                cells = " | ".join(links[f] for f in shots)
+                blocks.append("| " + cells + " |\n|" + "|".join([" --- "] * len(shots)) + "|\n")
+            if text:
+                blocks.append(text + "\n")
+            elif not row.get("text"):
+                blocks.append("- \n")
 
     span = ""
     filled = [t for t in times if t]

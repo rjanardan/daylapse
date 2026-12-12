@@ -2875,6 +2875,8 @@ private:
 
     QStringList paths_;
     QHash<QString, QRectF> crops_;
+    QComboBox *layout_ = nullptr;
+    QVBoxLayout *rowsLay_ = nullptr;
     mutable QHash<QString, QPixmap> cache_;
     bool numbers_ = true;
     bool captions_ = false;
@@ -2906,6 +2908,13 @@ public:
     }
     void selectAllFrames() { setAll(true); }
     void goNext() { toStepTwo(); }
+    void goCompose() { toCompose(); }
+    void setLayoutChoice(int perRow)
+    {
+        const int i = layout_ ? layout_->findData(perRow) : -1;
+        if (i >= 0)
+            layout_->setCurrentIndex(i);
+    }
     void setTitleText(const QString &t) { title_->setText(t); }
     void setParagraphText(const QString &t) { paragraph_->setPlainText(t); }
     void submit() { kind_ == Kind::Notes ? createNote() : createCard(); }
@@ -2923,6 +2932,7 @@ public:
         outer->addWidget(stack_, 1);
         stack_->addWidget(buildRangePage());
         stack_->addWidget(kind == Kind::Notes ? buildNotePage() : buildCardPage());
+        stack_->addWidget(buildComposePage());
         stack_->setCurrentIndex(0);
         reloadRange();
     }
@@ -3180,7 +3190,7 @@ private:
 
         auto *back = new QPushButton("Back", page);
         auto *cancel = new QPushButton("Cancel", page);
-        auto *make = new QPushButton("Create note", page);
+        auto *make = new QPushButton("Next: compose", page);
         for (QPushButton *b : {back, cancel, make})
             b->setFixedHeight(26);
         make->setDefault(true);
@@ -3199,8 +3209,176 @@ private:
 
         connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(0); });
         connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-        connect(make, &QPushButton::clicked, this, [this] { createNote(); });
+        connect(make, &QPushButton::clicked, this, [this] { toCompose(); });
         return page;
+    }
+
+
+    // ---- step 3: composing --------------------------------------------------
+    // A course slide is made for a phone, so two or three of them sit comfortably side
+    // by side with one paragraph underneath. The composer groups the chosen slides into
+    // rows and gives each row its words.
+    QWidget *buildComposePage()
+    {
+        auto *page = new QWidget(this);
+        auto *lay = new QVBoxLayout(page);
+        if (kind_ == Kind::Card) {
+            // A card's composer is its preview: the grid as it will be drawn, with the
+            // two switches that change what is printed in the corners.
+            preview_ = new CollageView(page);
+            preview_->setMinimumHeight(320);
+            numbers_ = new QCheckBox("slide numbers", page);
+            numbers_->setChecked(true);
+            captions_ = new QCheckBox("date and time", page);
+            auto *switches = new QHBoxLayout;
+            switches->addWidget(numbers_, 0);
+            switches->addWidget(captions_, 0);
+            switches->addStretch(1);
+            auto *back = new QPushButton("Back", page);
+            auto *cancel = new QPushButton("Cancel", page);
+            auto *make = new QPushButton("Create collage", page);
+            for (QPushButton *b : {back, cancel, make})
+                b->setFixedHeight(26);
+            make->setDefault(true);
+            auto *bar = new QHBoxLayout;
+            bar->addStretch(1);
+            bar->addWidget(back, 0);
+            bar->addWidget(cancel, 0);
+            bar->addWidget(make, 0);
+            lay->addWidget(new QLabel("The card as it will be drawn", page));
+            lay->addWidget(preview_, 1);
+            lay->addLayout(switches);
+            lay->addLayout(bar);
+            connect(numbers_, &QCheckBox::toggled, this, [this] { refreshPreview(); });
+            connect(captions_, &QCheckBox::toggled, this, [this] { refreshPreview(); });
+            connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(1); });
+            connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+            connect(make, &QPushButton::clicked, this, [this] { createCard(); });
+            return page;
+        }
+        auto *top = new QHBoxLayout;
+        layout_ = new QComboBox(page);
+        addComboItem(layout_, "1 per row", 1);
+        addComboItem(layout_, "2 per row", 2);
+        addComboItem(layout_, "3 per row", 3);
+        layout_->setCurrentIndex(0);
+        layout_->setFixedHeight(24);
+        top->addWidget(new QLabel("Slides", page));
+        top->addWidget(layout_, 0);
+        top->addStretch(1);
+
+        auto *scroll = new QScrollArea(page);
+        scroll->setWidgetResizable(true);
+        auto *sheet = new QWidget(scroll);
+        rowsLay_ = new QVBoxLayout(sheet);
+        rowsLay_->setContentsMargins(0, 0, 0, 0);
+        rowsLay_->setSpacing(8);
+        rowsLay_->addStretch(1);
+        scroll->setWidget(sheet);
+
+        auto *back = new QPushButton("Back", page);
+        auto *cancel = new QPushButton("Cancel", page);
+        auto *make = new QPushButton(kind_ == Kind::Notes ? "Create note" : "Create collage", page);
+        for (QPushButton *b : {back, cancel, make})
+            b->setFixedHeight(26);
+        make->setDefault(true);
+        auto *bar = new QHBoxLayout;
+        bar->addStretch(1);
+        bar->addWidget(back, 0);
+        bar->addWidget(cancel, 0);
+        bar->addWidget(make, 0);
+
+        lay->addLayout(top);
+        lay->addWidget(scroll, 1);
+        lay->addLayout(bar);
+        connect(layout_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { buildRows(); });
+        connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(1); });
+        connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+        connect(make, &QPushButton::clicked, this, [this] {
+            kind_ == Kind::Notes ? createNote() : createCard();
+        });
+        return page;
+    }
+
+    // The row list is rebuilt from the step-2 order, keeping any text already written.
+    void buildRows()
+    {
+        if (!rowsLay_)
+            return;
+        QList<QString> carried;
+        for (auto *e : findChildren<QLineEdit *>())
+            if (e->property("dlRow").toBool())
+                carried << e->text();
+        while (QLayoutItem *item = rowsLay_->takeAt(0)) {
+            if (item->widget())
+                item->widget()->deleteLater();
+            delete item;
+        }
+        const int per = qMax(1, layout_->currentData().toInt());
+        QStringList order = orderedFrames();
+        int rowIndex = 0;
+        for (int i = 0; i < order.size(); i += per) {
+            const QStringList group = order.mid(i, per);
+            auto *row = new QWidget(this);
+            auto *l = new QVBoxLayout(row);
+            l->setContentsMargins(0, 0, 0, 0);
+            l->setSpacing(4);
+            auto *thumbs = new QHBoxLayout;
+            thumbs->setSpacing(4);
+            for (const QString &path : group) {
+                auto *t = new QLabel(row);
+                t->setFixedSize(per == 1 ? 160 : per == 2 ? 148 : 120,
+                                per == 1 ? 90 : per == 2 ? 83 : 68);
+                t->setStyleSheet("border: 1px solid palette(mid);");
+                QPixmap pm(path);
+                if (!pm.isNull())
+                    t->setPixmap(pm.scaled(t->size(), Qt::KeepAspectRatio,
+                                           Qt::SmoothTransformation));
+                thumbs->addWidget(t, 0);
+            }
+            thumbs->addStretch(1);
+            auto *text = new QLineEdit(row);
+            text->setPlaceholderText("The words under this row");
+            text->setStyleSheet("QLineEdit { border: 1px solid palette(mid); "
+                                "border-radius: 4px; padding: 2px 6px; }");
+            text->setFixedHeight(24);
+            text->setProperty("dlRow", true);
+            if (rowIndex < carried.size())
+                text->setText(carried.at(rowIndex));
+            l->addLayout(thumbs);
+            l->addWidget(text);
+            rowsLay_->addWidget(row);
+            ++rowIndex;
+        }
+        rowsLay_->addStretch(1);
+    }
+
+    QStringList orderedFrames() const
+    {
+        QStringList out;
+        for (int i = 0; i < sentencesLay_->count(); ++i) {
+            auto *row = sentencesLay_->itemAt(i) ? sentencesLay_->itemAt(i)->widget() : nullptr;
+            if (!row)
+                continue;
+            auto *field = row->findChild<QLineEdit *>();
+            if (field)
+                out << field->property("dlFrame").toString();
+        }
+        return out;
+    }
+
+    QString sentenceFor(const QString &path) const
+    {
+        for (int i = 0; i < sentencesLay_->count(); ++i) {
+            auto *row = sentencesLay_->itemAt(i) ? sentencesLay_->itemAt(i)->widget() : nullptr;
+            if (!row)
+                continue;
+            auto *field = row->findChild<QLineEdit *>();
+            if (field && field->property("dlFrame").toString() == path)
+                return field->text().trimmed();
+        }
+        return {};
     }
 
     // ---- step 2: card -----------------------------------------------------
@@ -3213,41 +3391,33 @@ private:
         title_->setFixedHeight(26);
         paragraph_ = new QPlainTextEdit(page);
         paragraph_->setPlaceholderText("A paragraph for the whole card — printed below it");
-        paragraph_->setFixedHeight(96);
-        numbers_ = new QCheckBox("slide numbers", page);
-        numbers_->setChecked(true);
-        captions_ = new QCheckBox("date and time", page);
-        preview_ = new CollageView(page);
-        preview_->setMinimumHeight(240);
+        paragraph_->setFixedHeight(110);
 
         auto *back = new QPushButton("Back", page);
         auto *cancel = new QPushButton("Cancel", page);
-        auto *make = new QPushButton("Create collage", page);
-        for (QPushButton *b : {back, cancel, make})
+        auto *next = new QPushButton("Next: compose", page);
+        for (QPushButton *b : {back, cancel, next})
             b->setFixedHeight(26);
-        make->setDefault(true);
+        next->setDefault(true);
         auto *bar = new QHBoxLayout;
-        bar->addWidget(numbers_, 0);
-        bar->addWidget(captions_, 0);
         bar->addStretch(1);
         bar->addWidget(back, 0);
         bar->addWidget(cancel, 0);
-        bar->addWidget(make, 0);
+        bar->addWidget(next, 0);
 
         lay->addWidget(new QLabel("Name", page));
         lay->addWidget(title_);
         lay->addWidget(new QLabel("Paragraph printed under the card", page));
         lay->addWidget(paragraph_);
-        lay->addWidget(preview_, 1);
+        lay->addStretch(1);
         lay->addLayout(bar);
 
-        connect(numbers_, &QCheckBox::toggled, this, [this] { refreshPreview(); });
-        connect(captions_, &QCheckBox::toggled, this, [this] { refreshPreview(); });
         connect(back, &QPushButton::clicked, this, [this] { stack_->setCurrentIndex(0); });
         connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
-        connect(make, &QPushButton::clicked, this, [this] { createCard(); });
+        connect(next, &QPushButton::clicked, this, [this] { toCompose(); });
         return page;
     }
+
 
     void loadThumb(QLabel *label, const QString &path)
     {
@@ -3275,7 +3445,7 @@ private:
         int to = at + delta;
         while (to >= 0 && to < sentencesLay_->count()
                && !sentencesLay_->itemAt(to)->widget())
-            to += delta;                            // skip the trailing stretch
+            to += delta;
         if (to < 0 || to >= sentencesLay_->count() || !sentencesLay_->itemAt(to)->widget())
             return;
         QLayoutItem *item = sentencesLay_->takeAt(at);
@@ -3320,6 +3490,8 @@ private:
                 loadThumb(thumb, path);
                 auto *field = new QLineEdit(row);
                 field->setPlaceholderText("What this slide shows, in one sentence");
+                field->setStyleSheet("QLineEdit { border: 1px solid palette(mid); "
+                                     "border-radius: 4px; padding: 2px 6px; }");
                 field->setFixedHeight(24);
                 field->setProperty("dlFrame", path);
                 auto *up = new QPushButton(QString::fromUtf8("↑"), row);
@@ -3378,6 +3550,34 @@ private:
         title_->setFocus();
     }
 
+    void toCompose()
+    {
+        if (kind_ == Kind::Card) {
+            refreshPreview();
+            stack_->setCurrentIndex(2);
+            return;
+        }
+        buildRows();
+        // default each row's words from the sentences already written for its slides
+        const int per = qMax(1, layout_->currentData().toInt());
+        const QStringList order = orderedFrames();
+        int r = 0;
+        for (int i = 0; i < order.size(); i += per, ++r) {
+            QStringList words;
+            for (const QString &path : order.mid(i, per)) {
+                const QString s = sentenceFor(path);
+                if (!s.isEmpty())
+                    words << s;
+            }
+            if (r < rowsLay_->count() && rowsLay_->itemAt(r)->widget()) {
+                if (auto *e = rowsLay_->itemAt(r)->widget()->findChild<QLineEdit *>())
+                    if (e->text().isEmpty())
+                        e->setText(words.join(" "));
+            }
+        }
+        stack_->setCurrentIndex(2);
+    }
+
     QString manifestPath(const QString &name) const
     {
         const QString dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
@@ -3434,6 +3634,28 @@ private:
             slides.append(s);
         }
         man.insert("slides", slides);
+        // The composer's grouping travels with the page: a row of one, two or three
+        // images, and the words that sit under that row.
+        const int per = qMax(1, layout_ ? layout_->currentData().toInt() : 1);
+        man.insert("layout", per);
+        QJsonArray rowsArr;
+        const QStringList order = orderedFrames();
+        int rowNo = 0;
+        for (int i = 0; i < order.size(); i += per, ++rowNo) {
+            QJsonObject r;
+            QJsonArray shots;
+            for (const QString &f : order.mid(i, per))
+                shots.append(f);
+            r.insert("slides", shots);
+            if (rowNo < rowsLay_->count()) {
+                auto *w = rowsLay_->itemAt(rowNo) ? rowsLay_->itemAt(rowNo)->widget() : nullptr;
+                if (auto *e = w ? w->findChild<QLineEdit *>() : nullptr)
+                    if (!e->text().trimmed().isEmpty())
+                        r.insert("text", e->text().trimmed());
+            }
+            rowsArr.append(r);
+        }
+        man.insert("rows", rowsArr);
         const QString path = manifestPath("picker-note.json");
         if (!writeJson(path, man)) {
             QMessageBox::warning(this, "New note", "The manifest could not be written.");
@@ -3512,6 +3734,8 @@ private:
     int total_ = 0;
     QString lastOut_;
     QHash<QString, QRectF> crops_;
+    QComboBox *layout_ = nullptr;
+    QVBoxLayout *rowsLay_ = nullptr;
 };
 
 
@@ -4391,6 +4615,9 @@ public:
                     }
                     else if (cmd == "picker-all" && picker_) picker_->selectAllFrames();
                     else if (cmd == "picker-next" && picker_) picker_->goNext();
+                    else if (cmd == "picker-compose" && picker_) picker_->goCompose();
+                    else if (cmd.startsWith("picker-layout\t") && picker_)
+                        picker_->setLayoutChoice(cmd.mid(14).toInt());
                     else if (cmd.startsWith("picker-title\t") && picker_)
                         picker_->setTitleText(cmd.mid(13));
                     else if (cmd.startsWith("picker-paragraph\t") && picker_)

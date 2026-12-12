@@ -154,8 +154,14 @@ a time range…** — which is two steps:
    really holds. Tick the slides you want.
 2. **The document's own fields.** A note shows every chosen slide as a thumbnail with a sentence
    field beside it, **↑ ↓** to change its place on the page, **Crop** to trim that slide for the
-   page, and **Annotate** to put an arrow or a label on it. A card asks for a name, a paragraph
-   printed *under* the card, and switches for numbering and dated captions.
+   page, and **Annotate** to put an arrow or a label on it. A card asks for a name and the
+   paragraph printed under it.
+3. **Compose.** For a note: **1, 2 or 3 slides per row**, with one paragraph under each row — course
+   slides are made for a phone, so two or three fit side by side and a single paragraph can speak
+   for the row. The row text starts from the sentences you already wrote. For a card: the grid as
+   it will be drawn, with the numbering and date/time switches.
+
+**Back** returns a step without losing anything you typed.
 
 Cards are made here and only here; the pane no longer carries a card workspace of its own.
 

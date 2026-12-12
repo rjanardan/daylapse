@@ -927,10 +927,21 @@ planning, but the picker is a dialog and the ribbon lives in the main window, so
 have to hand its span across a window boundary before any thumbnails appeared. If it is added
 later it should *prefill* this row, not replace it.
 
-- **Step two belongs to the document.** The note asks for a title, an opening paragraph, and a
-  row per slide carrying the slide itself, a sentence field, ↑ ↓ to order it, Crop and Annotate.
-  The card asks for a name, a paragraph printed *under* the card, and two switches for numbering
-  and dated captions.
+- **Three steps, and you can walk back.** `range → sentences → compose`. Back moves one step
+  without losing anything typed; Cancel leaves the whole thing.
+- **Step two belongs to the document.** The note asks for a title, an opening paragraph, and a row
+  per slide carrying the slide itself, a sentence field, ↑ ↓ to order it, Crop and Annotate. The
+  card asks for a name and the paragraph printed *under* the card.
+- **Step three composes.** For a note it is the page's own layout: **1, 2 or 3 slides per row**,
+  with the words for each row underneath. Course slides are made for a phone, so two or three of
+  them sit comfortably beside each other and one paragraph can speak for the row; the row text
+  starts from the sentences already written and can be rewritten. For a card, step three is the
+  grid as it will be drawn, with the numbering and dated-caption switches.
+- **Rows in the note.** With a layout the page is written as a markdown table of images — what
+  Obsidian renders side by side — followed by the row's paragraph. A row of one keeps the
+  `## time · caption` heading, so a mixed page reads well. The manifest carries
+  `layout` and `rows: [{slides, text}]`, which is also the shape a future layout (a carousel, a
+  wide banner) would use.
 - **The thumbnail is the point.** Each row shows the picture, and it redraws after a crop or a
   mark is applied.
 - **Order is the row order**; a crop taken here trims the page copy only, travelling in the
