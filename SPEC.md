@@ -707,9 +707,19 @@ plate colour or `no plate`, one of three faces). Both take the current ink colou
 
 **Adjusting is a drag, not a redraw.** In Move, a click within ten screen pixels of an arrow's
 endpoint grabs that end; a click on its shaft grabs the whole arrow; a click on a label's plate
-grabs the label. The selected arrow shows a white handle at each end, the selected label a
-dashed outline, and `Delete` removes whichever is selected. Coordinates are rewritten from the
-drag and normalised on release, so what is saved is what is seen.
+grabs the label; a click on the selected label's **bottom-right grip** resizes it. The selected
+arrow shows a white handle at each end, the selected label a dashed outline and a filled corner
+square.
+
+Resizing writes one number — the label's `size` — and the plate is measured from the writing
+afterwards, so a drag never stretches the glyphs or leaves the plate behind. The plate's
+top-left stays put; the corner follows the pointer, and `size` is clamped to 0.012–0.16 of the
+image width.
+
+`←↑→↓` **nudge** the selected mark one screen pixel at a time, ten with `Shift` or `Ctrl`;
+`Delete` (or `Backspace`) removes it. Nudges move an arrow as a whole — both ends — so a
+carefully aimed pointer survives being repositioned. Every path rewrites the stored fractions,
+so what is saved is what is seen.
 
 **Nothing stays armed.** After a mark is placed the tool returns to Move, and clicking an armed
 button disarms it. The first version left the arrow tool live, so the next click on the picture

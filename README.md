@@ -138,8 +138,13 @@ In the annotate window:
 | **Done** / **Cancel** | save, or leave the file untouched (`Esc` cancels) |
 
 After a mark is placed the window returns to **Move** — the hint line in the toolbar says so.
-In Move, drag a label to reposition it, drag an arrow's white end-handle to aim it again, or
-drag its shaft to shift the whole arrow. Click a mark to select it, then `Delete` to remove it.
+In Move:
+
+- drag a label to reposition it, or **drag the small square at its bottom-right corner to make
+  the writing bigger or smaller** (the plate follows the text);
+- drag an arrow's white end-handle to aim it again, or its shaft to shift the whole arrow;
+- **`←` `↑` `→` `↓` nudge** the selected mark a pixel at a time (hold `Shift` for ten);
+- click a mark to select it, then `Delete` to remove it.
 
 Marks are stored as data in `<notes dir>/annotations/<frame>.json`, so nothing is drawn on
 the archive frame, a mark can be undone, and the note is rendered fresh from the original. One

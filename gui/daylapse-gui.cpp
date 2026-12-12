@@ -1849,7 +1849,7 @@ public:
     // kind: 0 = press, 1 = move, 2 = release; the window decides what each means
     std::function<void(QPointF, int)>    onMouse;
     std::function<void(QPointF)>         onHover;
-    std::function<void(int)>             onKey;
+    std::function<void(int, Qt::KeyboardModifiers)> onKey;
 
     explicit AnnView(QWidget *parent = nullptr) : QGraphicsView(parent)
     {
@@ -1897,8 +1897,12 @@ protected:
     }
     void keyPressEvent(QKeyEvent *ev) override
     {
-        if (onKey && (ev->key() == Qt::Key_Delete || ev->key() == Qt::Key_Backspace)) {
-            onKey(ev->key());
+        const int k = ev->key();
+        const bool handling = k == Qt::Key_Delete || k == Qt::Key_Backspace
+                              || k == Qt::Key_Left || k == Qt::Key_Right
+                              || k == Qt::Key_Up || k == Qt::Key_Down;
+        if (onKey && handling) {
+            onKey(k, ev->modifiers());
             ev->accept();
             return;
         }
@@ -1948,7 +1952,7 @@ public:
         }
         arrowBtn_->setToolTip("Drag from the label to the thing it points at; click again to stop (A)");
         textBtn_->setToolTip("Click where the label should start, then type; click again to stop (T)");
-        toolHint_ = new QLabel("Move: drag a label, or an arrow's ends", this);
+        toolHint_ = new QLabel("Move: drag a label, its corner, or an arrow's ends", this);
         toolHint_->setStyleSheet("color: palette(mid);");
 
         fontCombo_ = new QComboBox(this);
@@ -2003,7 +2007,7 @@ public:
 
         view_->onMouse = [this](QPointF pt, int kind) { onMouse(pt, kind); };
         view_->onHover = [this](QPointF pt) { onHover(pt); };
-        view_->onKey = [this](int) { removeSelected(); };
+        view_->onKey = [this](int key, Qt::KeyboardModifiers mods) { onKey(key, mods); };
 
         connect(arrowBtn_, &QPushButton::clicked, this, [this] {
             setTool(tool_ == Tool::Arrow ? Tool::Select : Tool::Arrow);
@@ -2179,7 +2183,7 @@ private:
         view_->setCursor(t == Tool::Select ? Qt::OpenHandCursor : Qt::CrossCursor);
         toolHint_->setText(t == Tool::Arrow ? "Drag from tail to head"
                             : t == Tool::Text ? "Click where the label should start"
-                                              : "Move: drag a label, or an arrow's ends");
+                                              : "Move: drag a label, its corner, or an arrow's ends; arrows nudge");
         if (t == Tool::Select)
             selected_ = selected_;      // keep the selection so its ends stay grabbable
         else
@@ -2264,7 +2268,13 @@ private:
                     }
                 }
             } else {
-                if (plateRect(m).adjusted(-2, -2, 2, 2).contains(pt)) {
+                const QRectF r = plateRect(m);
+                // the grip is checked first, so the corner wins over the body
+                if (i == selected_
+                    && QLineF(pt, r.bottomRight()).length() <= qMax(tol(), 14.0)) {
+                    part = 3; index = i; return 1;
+                }
+                if (r.adjusted(-2, -2, 2, 2).contains(pt)) {
                     part = 0; index = i; return 1;
                 }
             }
@@ -2308,6 +2318,12 @@ private:
             dragPart_ = part;
             dragOffset_ = pt;
             dragging_ = true;
+            if (part == 3) {
+                const AnnMark &m = marks_.at(idx);
+                resizeStart_ = m.size;
+                resizeWidth_ = qMax(12.0, plateRect(m).width());
+                resizeLeft_ = plateRect(m).left();
+            }
             rebuild();
             return;
         }
@@ -2332,6 +2348,11 @@ private:
                     m.a = norm(sceneA(m) + delta);
                     m.b = norm(sceneB(m) + delta);
                 }
+            } else if (dragPart_ == 3) {
+                // Dragging the corner scales the writing, and the plate follows it: one
+                // number (size) drives both, so the label never deforms.
+                const double ratio = (pt.x() - resizeLeft_) / resizeWidth_;
+                m.size = qBound(0.012, resizeStart_ * qMax(0.15, ratio), 0.16);
             } else {
                 m.a = norm(sceneA(m) + delta);
             }
@@ -2366,6 +2387,38 @@ private:
             addLabel(text, at);
             setTool(Tool::Select);           // placed; now it can be dragged into place
         }
+    }
+
+    void onKey(int key, Qt::KeyboardModifiers mods)
+    {
+        if (key == Qt::Key_Delete || key == Qt::Key_Backspace) {
+            removeSelected();
+            return;
+        }
+        if (selected_ < 0 || selected_ >= marks_.size())
+            return;
+        // One screen pixel per press, ten with Shift: what the eye sees move is what moves.
+        const double step = (mods & (Qt::ShiftModifier | Qt::ControlModifier)) ? 10.0 : 1.0;
+        const double px = step / qMax(0.05, view_->transform().m11());
+        QPointF d;
+        if (key == Qt::Key_Left)
+            d = QPointF(-px, 0);
+        else if (key == Qt::Key_Right)
+            d = QPointF(px, 0);
+        else if (key == Qt::Key_Up)
+            d = QPointF(0, -px);
+        else if (key == Qt::Key_Down)
+            d = QPointF(0, px);
+        else
+            return;
+        AnnMark &m = marks_[selected_];
+        if (m.arrow) {
+            m.a = norm(sceneA(m) + d);
+            m.b = norm(sceneB(m) + d);
+        } else {
+            m.a = norm(sceneA(m) + d);
+        }
+        rebuild();
     }
 
     void removeSelected()
@@ -2436,6 +2489,12 @@ private:
             if (i == selected_) {
                 auto *outline = scene_->addRect(plate, QPen(QColor(m.color), 1, Qt::DashLine));
                 outline->setZValue(13);
+                // the resize grip, bottom right, sized in screen pixels
+                const double g = 6.0 / qMax(0.05, view_->transform().m11());
+                auto *grip = scene_->addRect(
+                    QRectF(plate.bottomRight() - QPointF(g, g), QSizeF(g, g)),
+                    QPen(QColor(m.color), 1), QBrush(QColor(m.color)));
+                grip->setZValue(14);
             }
             Q_UNUSED(fm);
         }
@@ -2464,6 +2523,9 @@ private:
     bool drawing_ = false;
     int dragPart_ = 0;
     QPointF dragOffset_;
+    double resizeStart_ = 0.035;
+    double resizeWidth_ = 1;
+    double resizeLeft_ = 0;
     QPointF arrowStart_;
     QPointF previewTo_;
     QString font_ = "hand";
