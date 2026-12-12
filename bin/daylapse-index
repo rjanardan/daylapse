@@ -20,6 +20,7 @@ Dependencies: python3, ImageMagick (`magick`), tesseract. No Python packages.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import os
@@ -1658,6 +1659,189 @@ def cmd_make_collage(args) -> int:
     return 0
 
 
+
+# ---- export: one document, three shapes ------------------------------------
+# A note is written as markdown; a card is an image with a paragraph. Both can be handed
+# on as HTML (self-contained, one file) or PDF (rendered by the browser that is already
+# installed). The markdown stays the source of truth: nothing here edits it.
+PAGE_CSS = """
+@page { size: A4; margin: 16mm 14mm; }
+:root { --ink:#141418; --muted:#6a6a76; --line:#dcdce4; }
+* { box-sizing: border-box; }
+body { font: 15px/1.55 "Georgia", "Times New Roman", serif; color: var(--ink);
+       margin: 0; }
+h1 { font-size: 26px; line-height: 1.2; margin: 0 0 6px; }
+.meta { color: var(--muted); font-size: 12.5px; letter-spacing: .02em;
+        text-transform: uppercase; margin-bottom: 18px; }
+.opening { font-size: 16px; line-height: 1.6; margin: 0 0 22px; }
+.slide { page-break-inside: avoid; break-inside: avoid; margin: 0 0 26px; }
+.slide h2 { font: 600 14px/1.4 system-ui, sans-serif; color: var(--muted);
+            margin: 0 0 8px; letter-spacing: .02em; }
+.slide img { max-width: 100%; max-height: 92mm; height: auto; display: block;
+             border: 1px solid var(--line); border-radius: 4px; }
+.slide p { margin: 8px 0 0; }
+.card img { width: 100%; height: auto; }
+.para { margin-top: 14px; font-size: 15px; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 24px 0; }
+blockquote { margin: 0 0 18px; padding-left: 12px; border-left: 3px solid var(--line);
+             color: var(--muted); font-style: italic; }
+"""
+
+
+def _esc(t: str) -> str:
+    return (t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+
+def _inline_md(t: str) -> str:
+    t = _esc(t)
+    t = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", t)
+    t = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"<em>\1</em>", t)
+    return t
+
+
+def _img_src(name: str, base: str) -> str:
+    """An attachment as a data URI, so the exported file stands alone."""
+    path = name if os.path.isabs(name) else os.path.join(base, name)
+    if not os.path.exists(path):
+        alt = os.path.join(base, "attachments", os.path.basename(name))
+        path = alt if os.path.exists(alt) else path
+    if not os.path.exists(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower().lstrip(".") or "jpeg"
+    mime = "image/jpeg" if ext in ("jpg", "jpeg") else f"image/{ext}"
+    with open(path, "rb") as fh:
+        return f"data:{mime};base64," + base64.b64encode(fh.read()).decode()
+
+
+def html_from_note(md_path: str, base: str) -> str:
+    with open(md_path) as fh:
+        raw = fh.read()
+    title, meta, body = os.path.splitext(os.path.basename(md_path))[0], "", raw
+    if raw.startswith("---"):
+        end = raw.find("\n---", 3)
+        if end > 0:
+            front = raw[3:end]
+            body = raw[end + 4:]
+            for line in front.splitlines():
+                if line.startswith("title:"):
+                    title = line.split(":", 1)[1].strip().strip('"')
+                elif line.startswith("date:"):
+                    meta = line.split(":", 1)[1].strip()
+                elif line.startswith("span:"):
+                    meta += "  ·  " + line.split(":", 1)[1].strip().strip('"')
+
+    parts, slide_open = [], False
+    for raw_line in body.splitlines():
+        line = raw_line.rstrip()
+        if not line.strip() or line.strip() in ("-", "--"):
+            continue
+        if line.startswith("## "):
+            if slide_open:
+                parts.append("</section>")
+            parts.append(f"<section class='slide'><h2>{_inline_md(line[3:])}</h2>")
+            slide_open = True
+        elif line.startswith("![[") or line.startswith("!["):
+            name = line[3:-2] if line.startswith("![[") else line[line.find("(") + 1:line.rfind(")")]
+            src = _img_src(name, base)
+            if src:
+                parts.append(f"<img src='{src}' alt='{_esc(os.path.basename(name))}'>")
+        elif line.startswith("> "):
+            parts.append(f"<blockquote>{_inline_md(line[2:])}</blockquote>")
+        elif line.startswith("- [ ]") or line.startswith("- [x]"):
+            parts.append(f"<p>{_inline_md(line)}</p>")
+        elif line.startswith("- "):
+            if line[2:].strip():                 # the empty bullet is a blank, not a line
+                parts.append(f"<p>{_inline_md(line[2:])}</p>")
+        else:
+            cls = " class='opening'" if not slide_open and not parts else ""
+            parts.append(f"<p{cls}>{_inline_md(line)}</p>")
+    if slide_open:
+        parts.append("</section>")
+    return (f"<!doctype html><html><head><meta charset='utf-8'><title>{_esc(title)}</title>"
+            f"<style>{PAGE_CSS}</style></head><body><h1>{_esc(title)}</h1>"
+            f"<div class='meta'>{_esc(meta)}</div>{''.join(parts)}</body></html>")
+
+
+def html_from_card(manifest: dict, base: str) -> str:
+    title = manifest.get("title") or "card"
+    image = ""
+    for ext in (".jpg", ".png"):
+        cand = os.path.join(base, f"{manifest.get('day', '')} {title}{ext}")
+        if os.path.exists(cand):
+            image = cand
+            break
+    src = _img_src(image, base) if image else ""
+    para = (manifest.get("paragraph") or "").strip()
+    meta = manifest.get("day") or ""
+    return (f"<!doctype html><html><head><meta charset='utf-8'><title>{_esc(title)}</title>"
+            f"<style>{PAGE_CSS}</style></head><body><h1>{_esc(title)}</h1>"
+            f"<div class='meta'>{_esc(meta)}</div><div class='card'>"
+            f"<img src='{src}' alt='{_esc(title)}'></div>"
+            f"{'<p class=para>' + _inline_md(para) + '</p>' if para else ''}"
+            f"</body></html>")
+
+
+def to_pdf(html_text: str, out_path: str) -> None:
+    """Chromium is on this machine and renders the same CSS the HTML shows."""
+    tmp = out_path + ".html"
+    with open(tmp, "w") as fh:
+        fh.write(html_text)
+    browser = shutil.which("chromium") or shutil.which("chromium-browser") \
+        or shutil.which("google-chrome")
+    if not browser:
+        raise SystemExit("no browser to print with: install chromium")
+    proc = subprocess.run([browser, "--headless", "--disable-gpu", "--no-sandbox",
+                           "--no-pdf-header-footer", f"--print-to-pdf={out_path}",
+                           "file://" + os.path.abspath(tmp)],
+                          capture_output=True, text=True, timeout=180)
+    if proc.returncode != 0 or not os.path.exists(out_path):
+        raise SystemExit((proc.stderr or "pdf rendering failed").strip()[:400])
+
+
+def cmd_export_doc(args) -> int:
+    src = os.path.expanduser(args.source)
+    if not os.path.exists(src):
+        print(f"no such source: {src}", file=sys.stderr)
+        return 2
+    base = os.path.dirname(os.path.abspath(src))
+    if src.endswith(".md"):
+        html = html_from_note(src, base)
+        stem = os.path.splitext(os.path.basename(src))[0]
+    elif src.endswith(".json"):
+        with open(src) as fh:
+            manifest = json.load(fh)
+        html = html_from_card(manifest, base)
+        stem = os.path.splitext(os.path.basename(src))[0]
+    elif src.lower().endswith((".jpg", ".png")):
+        stem = os.path.splitext(os.path.basename(src))[0]
+        html = (f"<!doctype html><html><head><meta charset='utf-8'><title>{_esc(stem)}</title>"
+                f"<style>{PAGE_CSS}</style></head><body><h1>{_esc(stem)}</h1>"
+                f"<img src='{_img_src(src, base)}' style='width:100%'></body></html>")
+    else:
+        print("export: .md, .json (card), .jpg or .png", file=sys.stderr)
+        return 2
+
+    fmt = args.format
+    out = os.path.expanduser(args.out or os.path.join(base, stem + "." + fmt))
+    if fmt == "html":
+        with open(out, "w") as fh:
+            fh.write(html)
+    elif fmt == "pdf":
+        to_pdf(html, out)
+    elif fmt == "md":
+        if src.endswith(".md"):
+            shutil.copy2(src, out)
+        else:
+            with open(out, "w") as fh:
+                fh.write(f"# {stem}\n\n![]({os.path.basename(src)})\n")
+    else:
+        print("export: unknown format", file=sys.stderr)
+        return 2
+    print(out)
+    print(f"  {os.path.getsize(out)} bytes", file=sys.stderr)
+    return 0
+
+
 def cmd_export(args) -> int:
     """One markdown file per day: day note, notes on frames, open tasks."""
     con = db(create=os.path.exists(DB_PATH))
@@ -2158,6 +2342,13 @@ def main() -> int:
     ps.add_argument("--json", action="store_true")
     ps.add_argument("--limit", type=int, default=12)
     ps.set_defaults(func=cmd_search)
+
+    pe = sub.add_parser("export-doc",
+                        help="a note, card or image as markdown, HTML or PDF")
+    pe.add_argument("--source", required=True, help="note .md, card .json, or an image")
+    pe.add_argument("--format", choices=["md", "html", "pdf"], default="pdf")
+    pe.add_argument("--out")
+    pe.set_defaults(func=cmd_export_doc)
 
     pc = sub.add_parser("collage-card",
                         help="a named card of chosen slides (3 per row, blanks allowed)")

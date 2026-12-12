@@ -3514,6 +3514,145 @@ private:
     QHash<QString, QRectF> crops_;
 };
 
+
+// ---- export ---------------------------------------------------------------
+// A note or a card as a file you can hand to someone: markdown as it stands, a single
+// self-contained HTML page, or a PDF printed from that page by the browser on this
+// machine. The panel only chooses a source and a shape; the indexer does the work.
+class ExportDialog : public QDialog
+{
+public:
+    explicit ExportDialog(QWidget *parent = nullptr) : QDialog(parent)
+    {
+        setWindowTitle("Export");
+        resize(680, 520);
+        auto *lay = new QVBoxLayout(this);
+        auto *hint = new QLabel("Pick a note or a card, then a shape.", this);
+        hint->setStyleSheet("color: palette(mid);");
+        list_ = new QListWidget(this);
+        list_->setAlternatingRowColors(true);
+
+        // Notes first (newest first), then cards: both are documents worth handing on.
+        QList<QFileInfo> docs;
+        const QString notes = notesDir();
+        QDirIterator nit(notes, {"*.md"}, QDir::Files, QDirIterator::Subdirectories);
+        while (nit.hasNext()) {
+            const QFileInfo fi(nit.next());
+            if (!fi.fileName().startsWith("."))
+                docs << fi;
+        }
+        QDirIterator cit(collagesDir(), {"*.json"}, QDir::Files);
+        while (cit.hasNext())
+            docs << QFileInfo(cit.next());
+        std::sort(docs.begin(), docs.end(), [](const QFileInfo &a, const QFileInfo &b) {
+            return a.lastModified() > b.lastModified();
+        });
+        for (const QFileInfo &fi : docs) {
+            auto *it = new QListWidgetItem(list_);
+            const bool card = fi.suffix() == "json";
+            it->setText(QString("%1  %2").arg(card ? "card " : "note ", fi.completeBaseName()));
+            it->setData(Qt::UserRole, fi.absoluteFilePath());
+            it->setToolTip(fi.absoluteFilePath());
+        }
+        if (list_->count())
+            list_->setCurrentRow(0);
+
+        auto *shapes = new QHBoxLayout;
+        auto *pdf = new QRadioButton("PDF", this);
+        auto *html = new QRadioButton("HTML (one file)", this);
+        auto *md = new QRadioButton("Markdown", this);
+        pdf->setChecked(true);
+        shapes->addWidget(new QLabel("As", this));
+        shapes->addWidget(pdf);
+        shapes->addWidget(html);
+        shapes->addWidget(md);
+        shapes->addStretch(1);
+
+        dest_ = new QLabel(this);
+        dest_->setStyleSheet("color: palette(mid);");
+        dest_->setWordWrap(true);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
+        auto *go = new QPushButton("Export", this);
+        go->setDefault(true);
+        buttons->addButton(go, QDialogButtonBox::AcceptRole);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        connect(go, &QPushButton::clicked, this, [this, pdf, html] { run(pdf->isChecked(),
+                                                                      html->isChecked()); });
+        connect(list_, &QListWidget::currentRowChanged, this, [this, pdf] { suggestName(); });
+        connect(pdf, &QRadioButton::toggled, this, [this] { suggestName(); });
+
+        lay->addWidget(hint);
+        lay->addWidget(list_, 1);
+        lay->addLayout(shapes);
+        lay->addWidget(dest_);
+        lay->addWidget(buttons);
+        suggestName();
+    }
+
+    QString output() const { return out_; }
+
+private:
+    void shapeName(bool pdf, bool html) const
+    {
+        Q_UNUSED(pdf);
+        Q_UNUSED(html);
+    }
+
+    QString target(bool pdf, bool html) const
+    {
+        auto *it = list_->currentItem();
+        if (!it)
+            return {};
+        const QFileInfo fi(it->data(Qt::UserRole).toString());
+        const QString ext = pdf ? "pdf" : html ? "html" : "md";
+        return fi.absolutePath() + "/" + fi.completeBaseName() + "." + ext;
+    }
+
+    void suggestName()
+    {
+        // The chosen shape needs a radio to read; ask the checked siblings.
+        bool pdf = true, html = false;
+        for (auto *b : findChildren<QRadioButton *>()) {
+            if (b->isChecked()) {
+                pdf = b->text().startsWith("PDF");
+                html = b->text().startsWith("HTML");
+            }
+        }
+        const QString t = target(pdf, html);
+        dest_->setText(t.isEmpty() ? "choose a document" : "will write  " + t);
+    }
+
+    void run(bool pdf, bool html)
+    {
+        auto *it = list_->currentItem();
+        if (!it) {
+            QMessageBox::information(this, "Export", "Choose a note or a card first.");
+            return;
+        }
+        const QString src = it->data(Qt::UserRole).toString();
+        const QString out = target(pdf, html);
+        const QString fmt = pdf ? "pdf" : html ? "html" : "md";
+        QProcess proc;
+        proc.start("daylapse-index", {"export-doc", "--source", src, "--format", fmt,
+                                      "--out", out});
+        if (!proc.waitForFinished(180000)) {
+            QMessageBox::warning(this, "Export", "The exporter did not answer.");
+            return;
+        }
+        if (proc.exitCode() != 0) {
+            QMessageBox::warning(this, "Export",
+                                 QString::fromUtf8(proc.readAllStandardError()).trimmed());
+            return;
+        }
+        out_ = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        accept();
+    }
+
+    QListWidget *list_ = nullptr;
+    QLabel *dest_ = nullptr;
+    QString out_;
+};
+
 class MainWindow : public QMainWindow
 {
 public:
@@ -3540,6 +3679,13 @@ public:
         auto *menus = menuBar();
         QMenu *fileMenu = menus->addMenu("&File");
         fileMenu->addAction("Open archive folder", this, [this] { openPath(mediaRoot()); });
+        fileMenu->addAction("Export…", this, [this] {
+            ExportDialog dlg(this);
+            if (dlg.exec() == QDialog::Accepted && !dlg.output().isEmpty()) {
+                statusBar()->showMessage("exported: " + dlg.output(), 12000);
+                logEvent("export " + QFileInfo(dlg.output()).fileName());
+            }
+        }, QKeySequence("Ctrl+E"));
         fileMenu->addAction("Open notes folder", this, [this] {
             QDesktopServices::openUrl(QUrl::fromLocalFile(notesDir()));
         });
@@ -4316,6 +4462,28 @@ public:
                     }
                     else if (cmd == "annotate-open") annotateCurrent();
                     else if (cmd == "settings-open") openSettings();
+                    else if (cmd == "export-open") {
+                        ExportDialog dlg(this);
+                        dlg.exec();
+                    }
+                    else if (cmd.startsWith("export-doc\t")) {
+                        const QStringList f = cmd.mid(11).split("|");
+                        if (f.size() >= 2) {
+                            QProcess proc;
+                            QStringList args{"export-doc", "--source", f[0], "--format", f[1]};
+                            if (f.size() > 2 && !f[2].isEmpty())
+                                args << "--out" << f[2];
+                            proc.start("daylapse-index", args);
+                            proc.waitForFinished(180000);
+                            statusBar()->showMessage(
+                                proc.exitCode() == 0
+                                    ? "exported: "
+                                          + QString::fromUtf8(proc.readAllStandardOutput()).trimmed()
+                                    : "export failed: "
+                                          + QString::fromUtf8(proc.readAllStandardError()).trimmed(),
+                                12000);
+                        }
+                    }
                     else if (cmd.startsWith("picker\t")) {
                         auto *pk = new SlidePicker(
                             cmd.mid(7) == "card" ? SlidePicker::Kind::Card

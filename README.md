@@ -112,6 +112,18 @@ daylapse build                   # today's frames → ~/Videos/daylapse/daylapse
 daylapse-gui                     # tray icon plus the control window
 ```
 
+## Exporting a note or a card
+
+**File → Export…** (`Ctrl+E`) lists your notes and cards, newest first. Pick one and a shape:
+
+| Shape | What you get |
+|---|---|
+| **PDF** | an A4 page per two slides: title, the paragraph that opens the note, then each slide with its sentence. A card becomes one page: the image and its paragraph |
+| **HTML** | one self-contained file — the images are embedded, so it opens anywhere with no folder beside it |
+| **Markdown** | the note as it stands, or a one-line page for a card |
+
+The destination is shown before anything is written, and the file lands next to its source.
+
 ## Menus
 
 There is no button bar: capture, the panes, tasks and the settings all live in these menus, and
@@ -123,7 +135,7 @@ The pane shows one action for the mode it is in, so choosing a document is a men
 
 | Menu | What is there |
 |---|---|
-| **File** | open the archive or the notes folder, quit |
+| **File** | **Export…** (`Ctrl+E`); open the archive or the notes folder; quit |
 | **Edit** | **Crop frame…** (`Ctrl+K`); delete frames; clear the selection; **Settings…** (`Ctrl+,`) |
 | **Create** | **Note…** (`Ctrl+N`), **Card…** (`Ctrl+Shift+N`) — both open the picker |
 | **Capture** | start, pause, stop |

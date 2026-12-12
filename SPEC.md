@@ -411,6 +411,40 @@ the moment of export.
 - **`,--link-style markdown`** emits `![](attachments/x.jpg)` for readers outside Obsidian;
   the default `wiki` emits `![[x.jpg]]`, which resolves by file name inside a vault.
 
+### 7.11 `export-doc` — a note or a card as a file you can hand on
+
+```
+daylapse-index export-doc --source <note.md | card.json | image> --format md|html|pdf [--out path]
+```
+
+| Source | Markdown | HTML | PDF |
+|---|---|---|---|
+| note `.md` | copy of the source | self-contained page | printed from that page |
+| card `.json` | line with the card image | card image + paragraph | printed page |
+| image | – | single image page | printed page |
+
+- **The markdown is the source of truth.** Export never edits it; the HTML is generated from it
+  on demand, and the PDF is a print of the HTML.
+- **HTML is one file.** Every attachment is inlined as a `data:` URI, so the page survives being
+  moved, mailed or opened on another machine. A 6-slide note measured 80 kB of HTML for 47 kB of
+  PDF — the images are the weight in both.
+- **PDF is printed by the browser already on the machine**: `chromium --headless
+  --no-pdf-header-footer --print-to-pdf`. No PDF library is added, and the CSS the HTML shows is
+  the CSS the PDF gets. If no browser is found the command says so rather than producing nothing.
+- **Layout decisions, measured**: slides are capped at `92 mm` tall, which puts **two slides on
+  an A4 page** (six slides → three pages). An unlimited image height gave one slide per page and
+  a page of white space under each. The opening paragraph is set larger than a slide sentence,
+  because it is the thing a reader skims first.
+- Empty bullets (`- `) in a note are blanks left for later, and are dropped from the page rather
+  than printed as a lone dash.
+- Not yet: page numbers and a table of contents (Chromium's CSS margin boxes are unreliable),
+  and a course-level export that concatenates many notes — that is a view over notes, not a new
+  file format.
+
+In the panel this is **File → Export… (`Ctrl+E`)**: a list of notes and cards, newest first, a
+PDF / HTML / Markdown choice, and the destination shown before anything is written. The panel
+only chooses; the indexer renders.
+
 ## 8. Component: the panel (`gui/daylapse-gui.cpp`)
 
 One `main()` file, no headers, no moc: a handful of classes in an anonymous namespace,
@@ -1106,7 +1140,7 @@ one action at a time:
 
 | Menu | Entries |
 |---|---|
-| **File** | Open archive folder · Open notes folder · Quit |
+| **File** | **Export…** (`Ctrl+E`) · Open archive folder · Open notes folder · Quit |
 | **Edit** | Crop frame… (`Ctrl+K`) · Delete frames… (Edit mode) · Clear selection · Settings… (`Ctrl+,`) |
 | **Create** | Note… (`Ctrl+N`) · Card… (`Ctrl+Shift+N`) |
 | **Capture** | Start · Pause · Stop |
