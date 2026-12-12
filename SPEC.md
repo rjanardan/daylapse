@@ -553,6 +553,27 @@ Two rows of chrome above the panes, not three: transport, state, list switches, 
 selector and interval share row 1; the folder icon for the frames directory, the search
 field and the Search button share row 2. The path is a tooltip, not a label.
 
+### 8.1a The dropdown rule
+
+**Every dropdown in this program gets air on the left of its text, and the inset lives in the
+item text, not in a stylesheet.** Under Breeze a `QComboBox` ignores `padding-left` for its
+label box — the property parses, the frame and chevron stay, and the text still presses the
+border. The inset is therefore two leading spaces, applied in one place:
+
+```cpp
+static void addComboItem(QComboBox *combo, const QString &label, const QVariant &data = {});
+```
+
+Adding a combo means calling `addComboItem()`, never `addItem()`; the helper refuses to double
+a prefix, so re-labelling is safe. `QSpinBox` has the same problem and the same answer —
+`intervalSpin_->setPrefix("  ")`. The popup list is a different widget and *does* honour
+`padding-left`, which is why `fontCombo_->view()` carries a stylesheet while the combo itself
+does not.
+
+Measured on the annotate window: the frame's inner edge sits at x=508 and the first glyph of
+"Hand" at x=516, eight pixels of air. Before the rule was applied in one place, that window's
+font list was written with `padding-left: 8px` in a stylesheet and had none.
+
 ### 8.2 Row 1 (controls)
 
 `Start` (`Ctrl+Return`), `Pause` (`Ctrl+P`), `Stop`; the state word in red (capturing),
@@ -1212,6 +1233,12 @@ the archive keeps the option, the page keeps the size.
 ---
 
 ## 13. Pitfalls already paid for
+
+**`padding-left` on a `QComboBox` does nothing under Breeze.** It parses, it keeps the frame,
+and the text still touches the border. Every combo in this app therefore carries two leading
+spaces in its item text via `addComboItem()` (see §8.1a). This was re-learned four times — the
+date selector, the width list, the speed list and the annotate window's font list — so the
+rule is now enforced by a helper rather than by memory.
 
 **A label on a frame the index has not met.** `Save+` writes a frame that has no row in
 `frames` yet, and `label` used to refuse anything unindexed — so text typed into a fresh crop

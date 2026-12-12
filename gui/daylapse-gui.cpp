@@ -87,6 +87,17 @@ QString eventsLog() { return dataDir() + "/events.log"; }
 
 // The folder the icon opens is the archive root: frames, collages and notes are
 // all one level below it, and that is the place a person means by "the folder".
+// One rule for every dropdown in this app: the label needs air on the left, and under Breeze
+// a combo ignores padding-left for its label box, so the inset has to live in the item text.
+// Adding a combo? Use addComboItem(), never addItem(), or it will press the border.
+static void addComboItem(QComboBox *combo, const QString &label, const QVariant &data = {})
+{
+    if (!label.startsWith(QLatin1String("  ")))
+        combo->addItem(QStringLiteral("  ") + label, data);
+    else
+        combo->addItem(label, data);
+}
+
 QString mediaRoot()
 {
     return QFileInfo(framesDir()).dir().path();
@@ -1956,15 +1967,15 @@ public:
         toolHint_->setStyleSheet("color: palette(mid);");
 
         fontCombo_ = new QComboBox(this);
-        fontCombo_->addItem("Sans", "sans");
-        fontCombo_->addItem("Hand", "hand");
-        fontCombo_->addItem("Script", "script");
+        addComboItem(fontCombo_, "Sans", "sans");
+        addComboItem(fontCombo_, "Hand", "hand");
+        addComboItem(fontCombo_, "Script", "script");
         fontCombo_->setCurrentIndex(1);
         fontCombo_->setFixedHeight(26);
         fontCombo_->setMinimumWidth(96);
-        // The text needs air on both sides, the way the day selector does.
-        fontCombo_->setStyleSheet("QComboBox { padding-left: 8px; } "
-                                  "QComboBox QAbstractItemView { padding-left: 6px; }");
+        // The label box ignores padding under Breeze; the inset is in the item text (see
+        // addComboItem). The popup list is styled separately, and that one does work.
+        fontCombo_->view()->setStyleSheet("QAbstractItemView { padding-left: 4px; }");
 
         textColorBtn_ = new QPushButton("Text", this);
         plateBtn_ = new QPushButton("Plate", this);
@@ -2705,7 +2716,7 @@ public:
         static const QPair<const char *, int> kProfiles[] = {
             {"  1280px", 1280}, {"  1600px", 1600}, {"  1920px", 1920}, {"  Screen", 0}};
         for (const auto &prof : kProfiles)
-            widthCombo_->addItem(prof.first, prof.second);
+            addComboItem(widthCombo_, prof.first, prof.second);
         const int stored = configInt("width", 1600);
         const int storedIndex = widthCombo_->findData(stored);
         widthCombo_->setCurrentIndex(storedIndex >= 0 ? storedIndex : 1);   // else Recall
@@ -2899,7 +2910,7 @@ public:
         for (double f : {1.0, 2.0, 4.0, 8.0, 16.0})
             // Two spaces, as in the day selector: padding-left is ignored for a combo's
             // label box under Breeze, and styling the whole control loses its chevron.
-            speedCombo_->addItem(QString("  %1 fps").arg(f, 0, 'g', 2), f);
+            addComboItem(speedCombo_, QString("%1 fps").arg(f, 0, 'g', 2), f);
         speedCombo_->setCurrentIndex(0);          // 1 fps: the pace a person can follow
         speedCombo_->setToolTip("Playback speed, in frames per second");
         speedCombo_->setMinimumContentsLength(5);
@@ -5649,7 +5660,7 @@ private:
                 QSignalBlocker block(dayCombo_);
                 int idx = dayCombo_->findData(day);
                 if (idx < 0) {
-                    dayCombo_->addItem(day, day);
+                    addComboItem(dayCombo_, day, day);
                     idx = dayCombo_->count() - 1;
                 }
                 dayCombo_->setCurrentIndex(idx);
@@ -5864,7 +5875,7 @@ private:
             // honour padding under Breeze); the count left the label because the pane
             // header already reads "Frames today — 2026-12-11 (135)".
             Q_UNUSED(n);
-            dayCombo_->addItem(QString("  %1").arg(days.at(i)), days.at(i));
+            addComboItem(dayCombo_, days.at(i), days.at(i));
         }
         const int idx = dayCombo_->findData(keep.isEmpty() ? viewDay_ : keep);
         if (idx >= 0)
